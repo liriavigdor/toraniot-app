@@ -46,7 +46,7 @@ export const kesherDaysToKitchenShifts = (days) => {
   return fullTriplets * 2 + (remainder * 0.5);
 };
 
-export const isFullDayOnlyDept = (dept) => (dept === 'תקשוב' || dept === 'טנ"א' || dept === 'טנא' || dept === 'משא"ן' || dept === 'משאן');
+export const isFullDayOnlyDept = (dept) => true; // כלל המחלקות (תקשוב, טנ"א, משא"ן, לוגיסטיקה) עולות מטבחים שלמים
 
 const generateSingleSchedule = (kitchenData, departmentsData, managerOverrides = {}, kitchenOverrides = {}, historyData = {}, seed = 0) => {
   let eligibleSoldiers = [];
@@ -179,7 +179,7 @@ const generateSingleSchedule = (kitchenData, departmentsData, managerOverrides =
 
   const dayConflictsBuffer = [];
 
-  const pickSoldiers = (dayIndex, dayInfo, isMorning, requiredCount) => {
+  const pickSoldiers = (dayIndex, dayInfo, isMorning, requiredCount, isFullDay = false) => {
     if (requiredCount === 0) return [];
     
     // הגדרת "משמרת סופ״ש": כל יום שמוגדר סופ״ש, וגם יום חמישי במלואו (בוקר וערב) - מי שלא סוגר שבת אסור לשבץ!
@@ -198,10 +198,11 @@ const generateSingleSchedule = (kitchenData, departmentsData, managerOverrides =
         if (s.blockedDays.includes(dayInfo.short)) return false; // only hard blocked
         if (picked.some(p => p.id === s.id)) return false; // already picked in this shift
         
-        // חוק 1: עד 4 מטבחים באמצע שבוע (א'-ד') למניעת שחיקה מוגזמת
-        if (!isWeekendShift && (s.thisWeekMidweekCount || 0) >= 4) {
-          // אם החייל שובץ כבר הבוקר (באותו יום), הוא משלים יום שלם ולא נחסם
-          if (!s.assignedDays.includes(dayIndex)) return false;
+        // חוק 1: עד 4 מטבחים באמצע שבוע (א'-ד') למניעת שחיקה מוגזמת (עד 2 ימים שלמים)
+        if (!isWeekendShift) {
+          const currentMid = s.thisWeekMidweekCount || 0;
+          if (isFullDay && currentMid >= 3) return false;
+          if (!isFullDay && currentMid >= 4) return false;
         }
 
         // חוק 2: מחלקת לוגיסטיקה יכולה להעלות רק חייל 1 ביום (בוקר וערב יחד)
@@ -224,24 +225,6 @@ const generateSingleSchedule = (kitchenData, departmentsData, managerOverrides =
           if (would3Consecutive) return false;
         }
 
-        // חוק חדש: מחלקות תקשוב וטנ״א - ימים שלמים בלבד! (ללא חצאי ימים)
-        if (isFullDayOnlyDept(s.department)) {
-          // א. אסור לשבץ ביום שאינו יום מלא עם בוקר וערב (למעט יציאת שבת של סוגרי השבוע)
-          if (dayInfo.key !== "א' (יציאה)" && !hasBothShifts(dayInfo)) return false;
-
-          if (dayInfo.key !== "ש'" && dayInfo.key !== "ו'" && dayInfo.key !== "א' (יציאה)") {
-            if (isMorning) {
-              // בבוקר: לא לשבץ יותר חיילי תקשוב/טנ"א ממספר המקומות שיהיו פנויים עבורם בערב
-              const fullDeptPickedInMorning = picked.filter(p => isFullDayOnlyDept(p.department)).length;
-              const eReq = getReq(dayInfo, false);
-              if (fullDeptPickedInMorning >= eReq) return false;
-            } else {
-              // בערב: רשאים לעלות אך ורק חיילים ששובצו כבר הבוקר באותו יום!
-              if (!s.assignedDays.includes(dayIndex)) return false;
-            }
-          }
-        }
-
         return true;
       });
       
@@ -252,19 +235,6 @@ const generateSingleSchedule = (kitchenData, departmentsData, managerOverrides =
             if (s.isNewSoldier) return false;
             if (s.blockedDays.includes(dayInfo.short)) return false;
             if (picked.some(p => p.id === s.id)) return false;
-            // גם בחירום שומרים באופן מוחלט על חוק יום שלם לתקשוב וטנ״א
-            if (isFullDayOnlyDept(s.department)) {
-              if (dayInfo.key !== "א' (יציאה)" && !hasBothShifts(dayInfo)) return false;
-              if (dayInfo.key !== "ש'" && dayInfo.key !== "ו'" && dayInfo.key !== "א' (יציאה)") {
-                if (isMorning) {
-                  const fullDeptPickedInMorning = picked.filter(p => isFullDayOnlyDept(p.department)).length;
-                  const eReq = getReq(dayInfo, false);
-                  if (fullDeptPickedInMorning >= eReq) return false;
-                } else {
-                  if (!s.assignedDays.includes(dayIndex)) return false;
-                }
-              }
-            }
             return true;
           });
         }
@@ -405,20 +375,24 @@ const generateSingleSchedule = (kitchenData, departmentsData, managerOverrides =
         shiftWeight = 0.5;
       }
       
-      best.totalShifts += shiftWeight;
+      const multiplier = isFullDay ? 2 : 1;
+      best.totalShifts += shiftWeight * multiplier;
       
       const isWeekendShiftCount = dayInfo.isWeekend || dayInfo.key === "ה'";
       if (isWeekendShiftCount) {
-        best.weekendShifts += shiftWeight;
+        best.weekendShifts += shiftWeight * multiplier;
       } else {
-        best.midweekShifts += shiftWeight;
+        best.midweekShifts += multiplier;
       }
-      best.thisWeekTotalCount = (best.thisWeekTotalCount || 0) + 1;
+      best.thisWeekTotalCount = (best.thisWeekTotalCount || 0) + multiplier;
       if (!isWeekendShiftCount) {
-        best.thisWeekMidweekCount = (best.thisWeekMidweekCount || 0) + 1;
+        best.thisWeekMidweekCount = (best.thisWeekMidweekCount || 0) + multiplier;
       }
       best.lastDayAssigned = dayIndex;
       best.assignedDays.push(dayIndex);
+      if (isFullDay) {
+        best.assignedDays.push(dayIndex);
+      }
     }
 
     if (picked.length < requiredCount) {
@@ -453,12 +427,26 @@ const generateSingleSchedule = (kitchenData, departmentsData, managerOverrides =
     const dayIndex = SCHEDULE_DAYS.findIndex(d => d.key === day.key);
     const dayState = selectedDaysMap[day.key];
 
-    if (dayState === 'full' || dayState === 'half_morning') {
-      shiftsToSchedule.push({ dayIndex, day, isMorning: true, req: getReq(day, true) });
-    }
-    if (dayState === 'full' || dayState === 'half_evening') {
-      if (day.key !== "ש'" && day.key !== "ו'") {
-        shiftsToSchedule.push({ dayIndex, day, isMorning: false, req: getReq(day, false) });
+    const mReq = (dayState === 'full' || dayState === 'half_morning') ? getReq(day, true) : 0;
+    const eReq = (dayState === 'full' || dayState === 'half_evening') ? getReq(day, false) : 0;
+    const hasBoth = mReq > 0 && eReq > 0;
+
+    if (hasBoth) {
+      // יום שלם מלא: כל המחלקות משובצות ליום מלא (בוקר וערב יחד כמטבח שלם!)
+      shiftsToSchedule.push({ 
+        dayIndex, 
+        day, 
+        isMorning: true, 
+        req: mReq, 
+        isFullDay: true,
+        eveningReq: eReq
+      });
+    } else {
+      if (mReq > 0) {
+        shiftsToSchedule.push({ dayIndex, day, isMorning: true, req: mReq, isFullDay: false });
+      }
+      if (eReq > 0) {
+        shiftsToSchedule.push({ dayIndex, day, isMorning: false, req: eReq, isFullDay: false });
       }
     }
   });
@@ -476,7 +464,11 @@ const generateSingleSchedule = (kitchenData, departmentsData, managerOverrides =
         
         if (s.isNewSoldier) return false;
         if (s.blockedDays.includes(shift.day.short)) return false;
-        if (!isWeekendShift && (s.thisWeekMidweekCount || 0) >= 4) return false;
+        if (!isWeekendShift) {
+          const curMid = s.thisWeekMidweekCount || 0;
+          if (shift.isFullDay && curMid >= 3) return false;
+          if (!shift.isFullDay && curMid >= 4) return false;
+        }
         return true;
       }).length;
     });
@@ -487,7 +479,6 @@ const generateSingleSchedule = (kitchenData, departmentsData, managerOverrides =
         return a.availableCount - b.availableCount;
       }
       
-      // לאחר מכן נתעדף סופ"ש באופן כללי כי יש פחות מקורות כוח אדם
       const aIsWeekend = a.day.isWeekend || a.day.key === "ה'";
       const bIsWeekend = b.day.isWeekend || b.day.key === "ה'";
       if (aIsWeekend !== bIsWeekend) {
@@ -501,18 +492,24 @@ const generateSingleSchedule = (kitchenData, departmentsData, managerOverrides =
     });
 
     const shift = shiftsToSchedule.shift();
-    const picked = pickSoldiers(shift.dayIndex, shift.day, shift.isMorning, shift.req);
-    const key = `${shift.day.key}_${shift.isMorning ? 'morning' : 'evening'}`;
-    scheduleResultMap[key] = picked;
-
-    // אם הרגע שיבצנו משמרת בוקר, ויש לאותו יום משמרת ערב ברשימה - נשבץ מיד את הערב כדי להבטיח רציפות והשלמת יום שלם!
-    if (shift.isMorning) {
-      const eveningIndex = shiftsToSchedule.findIndex(s => s.dayIndex === shift.dayIndex && !s.isMorning);
-      if (eveningIndex !== -1) {
-        const eveningShift = shiftsToSchedule.splice(eveningIndex, 1)[0];
-        const eveningPicked = pickSoldiers(eveningShift.dayIndex, eveningShift.day, false, eveningShift.req);
-        scheduleResultMap[`${eveningShift.day.key}_evening`] = eveningPicked;
+    const picked = pickSoldiers(shift.dayIndex, shift.day, shift.isMorning, shift.req, shift.isFullDay);
+    
+    if (shift.isFullDay) {
+      scheduleResultMap[`${shift.day.key}_morning`] = picked;
+      
+      const eReq = shift.eveningReq !== undefined ? shift.eveningReq : shift.req;
+      let eveningPicked = [...picked].slice(0, eReq);
+      
+      if (eveningPicked.length < eReq) {
+        const needed = eReq - eveningPicked.length;
+        const additional = pickSoldiers(shift.dayIndex, shift.day, false, needed, false);
+        eveningPicked = [...eveningPicked, ...additional];
       }
+      
+      scheduleResultMap[`${shift.day.key}_evening`] = eveningPicked;
+    } else {
+      const key = `${shift.day.key}_${shift.isMorning ? 'morning' : 'evening'}`;
+      scheduleResultMap[key] = picked;
     }
   }
 
@@ -535,27 +532,7 @@ const generateSingleSchedule = (kitchenData, departmentsData, managerOverrides =
     
     let eveningShift = [];
     if (dayState === 'full' || dayState === 'half_evening') {
-      if (day.key === "ש'" || day.key === "ו'") {
-        // שבת ושישי - משמרת ערב זהה למשמרת בוקר, כי זה אותו תורן לכל היום
-        const pE_req = getReq(day, false);
-        const pM = scheduleResultMap[`${day.key}_morning`] || [];
-        
-        // מוודאים שכל חייל מתקשוב או טנ"א נמצא בראש הרשימה כדי שישובץ לערב וישלים יום שלם
-        const sortedPM = [...pM].sort((a, b) => {
-          const aFull = isFullDayOnlyDept(a.department) ? 1 : 0;
-          const bFull = isFullDayOnlyDept(b.department) ? 1 : 0;
-          return bFull - aFull;
-        });
-
-        eveningShift = sortedPM.slice(0, pE_req);
-
-        // יצירת קונפליקטים במידה ויש חוסר
-        if (eveningShift.length < pE_req) {
-          dayConflictsBuffer.push({ shiftStr: 'ערב', req: pE_req, found: eveningShift.length, constraintText: '', day });
-        }
-      } else {
-        eveningShift = scheduleResultMap[`${day.key}_evening`] || [];
-      }
+      eveningShift = scheduleResultMap[`${day.key}_evening`] || [];
     }
 
     let m = morningShift.map(s => ({ name: s.name, department: s.department }));
@@ -581,6 +558,31 @@ const generateSingleSchedule = (kitchenData, departmentsData, managerOverrides =
       return a.department.localeCompare(b.department);
     });
 
+    const morningReq = (dayState === 'full' || dayState === 'half_morning') ? getReq(day, true) : 0;
+    const eveningReq = (dayState === 'full' || dayState === 'half_evening') ? getReq(day, false) : 0;
+
+    while (m.length < morningReq) {
+      m.push({
+        name: '',
+        department: '',
+        isSlotEmpty: true,
+        originalName: '',
+        originalDepartment: '',
+        isEdited: false
+      });
+    }
+
+    while (e.length < eveningReq) {
+      e.push({
+        name: '',
+        department: '',
+        isSlotEmpty: true,
+        originalName: '',
+        originalDepartment: '',
+        isEdited: false
+      });
+    }
+
     schedule.push({
       dayName: day.name,
       shortName: day.key,
@@ -602,20 +604,18 @@ const generateSingleSchedule = (kitchenData, departmentsData, managerOverrides =
     }
   });
 
-  if (conflicts.length > 0) {
-    throw new SchedulingConflictError("השיבוץ נכשל עקב אילוצי כוח אדם", conflicts);
-  }
-
   return {
     status: 'success',
+    conflicts: conflicts || [],
+    hasConflicts: conflicts.length > 0,
     totalEligible: eligibleSoldiers.length,
     totalExempt: totalExemptions,
     schedule,
     soldiersState: eligibleSoldiers,
     considerations: [
-      "✓ חוק מחלקות תקשוב, טנ״א ומשא״ן (ימים שלמים בלבד): חיילים/ות ממחלקות אלו משובצים לימים שלמים בלבד (בוקר וערב יחד באותו יום), ללא חצאי ימים וללא פיצולים.",
+      "✓ חוק כלל המחלקות (מטבחים שלמים – ימים שלמים בלבד): כלל החיילים מכל המחלקות (תקשוב, טנ״א, משא״ן ולוגיסטיקה) משובצים לימים שלמים בלבד (בוקר וערב יחד באותו יום), ללא חצאי ימים וללא פיצולים.",
       "✓ שוויון במסגרות הסופ״ש והאמצ״ש כערך עליון (נלמד מפידבק): המערכת שמה את ההגינות והשוויון בכמות המשמרות (בתוך אותה מסגרת - סופ״ש או אמצ״ש) בראש סדר העדיפויות, אפילו לפני הניסיון למנוע משמרות יום אחרי יום. זאת כדי להבטיח שאף אחד לא נשאר ריק בזמן שאחרים טוחנים.",
-      "✓ חוק מחלקת לוגיסטיקה (עד חייל 1 ביום): לבקשת המפקד, מחלקת לוגיסטיקה לא תעלה יותר מחייל אחד ביום (בוקר וערב יחד), כדי לשמור על רציפות תפקודית של המחלקה.",
+      "✓ חוק מחלקת לוגיסטיקה (עד חייל 1 ביום): לבקשת המפקד, מחלקת לוגיסטיקה לא תעלה יותר מחייל אחד ביום (החייל משובץ ליום שלם – בוקר וערב יחד), כדי לשמור על רציפות תפקודית של המחלקה.",
       "✓ מניעה מוחלטת של ימים ברצף ותעדוף יום שלם: האלגוריתם מונע לחלוטין 3 ימים ברצף, נמנע מיומיים ברצף, ומתעדף שיבוץ חיילים ליום שלם (בוקר וערב באותו יום) כדי שיסיימו את תורנותם ביום אחד מרוכז ולא ייגררו על פני ימים עוקבים.",
       "✓ הגבלת עומס שבועי (עד 4 מטבחים באמצ״ש): חוק ברזל במערכת – אף חייל לא יעלה יותר מ-4 משמרות מטבח באמצע השבוע (א׳-ד׳), כדי למנוע שחיקה חריגה של חיילים חדשים או בעלי מעט משמרות היסטוריות.",
       "✓ שקלול שהייה באתר קשר: כל 1.5 ימים באתר קשר נספרים כשווה ערך למשמרת מטבח (אם יש יום עודף שלא מתחלק, הוא נספר כחצי משמרת מטבח, למשל 4 ימים = 2.5 משמרות). חיילים ששירתו באתר קשר מקבלים עדיפות למנוחה ואינם משובצים לפני חיילים שטרם ביצעו תורנויות.",
@@ -643,6 +643,14 @@ export const generateSchedule = (kitchenData, departmentsData, managerOverrides 
       const result = generateSingleSchedule(kitchenData, clonedDepartments, managerOverrides, kitchenOverrides, historyData, i);
       
       let score = 0;
+
+      // קנס כבד על משבצות ריקות כדי שהאלגוריתם יתעדף תמיד שיבוץ של מקסימום חיילים
+      const emptySlotsCount = result.schedule.reduce((acc, day) => {
+        const mEmpty = (day.morning || []).filter(s => !s.name || s.isSlotEmpty).length;
+        const eEmpty = (day.evening || []).filter(s => !s.name || s.isSlotEmpty).length;
+        return acc + mEmpty + eEmpty;
+      }, 0);
+      score += emptySlotsCount * 100000;
       
       let maxWeekend = 0, minWeekend = Infinity;
       let maxMidweek = 0, minMidweek = Infinity;
@@ -687,21 +695,22 @@ export const generateSchedule = (kitchenData, departmentsData, managerOverrides 
           }
         });
 
-        // עונש מוחלט על חריגה מחוק תקשוב, טנ"א ומשא"ן (חייבים לעשות יום שלם בלבד בכל יום שבו שובצו, למעט יציאת שבת)
+        // עונש מוחלט על חריגה מחוק מטבחים שלמים לכל המחלקות (חייבים לעשות יום שלם בכל יום שבו יש שתי משמרות)
         result.schedule.forEach(day => {
-          if (day.shortName === "א' (יציאה)") return;
-          const mFullDepts = (day.morning || []).filter(s => isFullDayOnlyDept(s.department));
-          const eFullDepts = (day.evening || []).filter(s => isFullDayOnlyDept(s.department));
+          if (day.shortName === "א' (יציאה)" || day.shortName === "א'") return;
+          const mNames = (day.morning || []).filter(s => s.name && !s.isSlotEmpty).map(s => s.name);
+          const eNames = (day.evening || []).filter(s => s.name && !s.isSlotEmpty).map(s => s.name);
           
-          const mNames = new Set(mFullDepts.map(s => s.name));
-          const eNames = new Set(eFullDepts.map(s => s.name));
-          
-          mNames.forEach(name => {
-            if (!eNames.has(name)) score += 100000;
-          });
-          eNames.forEach(name => {
-            if (!mNames.has(name)) score += 100000;
-          });
+          if (mNames.length > 0 && eNames.length > 0) {
+            const mSet = new Set(mNames);
+            const eSet = new Set(eNames);
+            mNames.forEach(name => {
+              if (!eSet.has(name)) score += 100000;
+            });
+            eNames.forEach(name => {
+              if (!mSet.has(name)) score += 100000;
+            });
+          }
         });
         
         const weekendGap = maxWeekend - minWeekend;
@@ -770,6 +779,8 @@ export const generateSchedule = (kitchenData, departmentsData, managerOverrides 
 
   bestSchedule.stats = stats;
   bestSchedule.sacrificed = sacrificed;
+  bestSchedule.conflicts = bestSchedule.conflicts || [];
+  bestSchedule.hasConflicts = Boolean(bestSchedule.conflicts && bestSchedule.conflicts.length > 0);
 
   delete bestSchedule.soldiersState; // Clean up memory
   return bestSchedule;

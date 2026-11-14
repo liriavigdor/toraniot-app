@@ -384,7 +384,7 @@ const SoldierWeeklyScreen = () => {
                 </tr>
               </thead>
               <tbody>
-                {justiceData.schedule.map((day, dayIdx) => {
+                {(justiceData?.schedule || []).map((day, dayIdx) => {
                   const dayDateStr = day.dateStr || formatDayDate(day.shortName, justiceData.startDate);
                   return (
                     <tr key={dayIdx}>

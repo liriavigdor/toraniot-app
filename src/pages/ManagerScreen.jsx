@@ -331,6 +331,7 @@ const ManagerScreen = () => {
             ...shiftList[previewEditModal.slotIdx],
             name: finalName,
             department: modalCustomDept,
+            isSlotEmpty: false,
             isEdited: true
           };
         } else {
@@ -338,6 +339,7 @@ const ManagerScreen = () => {
             name: finalName,
             department: modalCustomDept,
             isAgam: modalCustomDept === 'אג"ם' || modalCustomDept === 'אגם',
+            isSlotEmpty: false,
             isEdited: true,
             isAdded: true
           });
@@ -523,14 +525,20 @@ const ManagerScreen = () => {
         dateStr: formatDayDate(d.shortName, weekStartDate),
         morning: (d.morning || []).map(s => ({
           ...s,
-          originalName: s.name,
-          originalDepartment: s.department,
+          name: s.name || '',
+          department: s.department || '',
+          originalName: s.name || '',
+          originalDepartment: s.department || '',
+          isSlotEmpty: !s.name || Boolean(s.isSlotEmpty),
           isEdited: false
         })),
         evening: (d.evening || []).map(s => ({
           ...s,
-          originalName: s.name,
-          originalDepartment: s.department,
+          name: s.name || '',
+          department: s.department || '',
+          originalName: s.name || '',
+          originalDepartment: s.department || '',
+          isSlotEmpty: !s.name || Boolean(s.isSlotEmpty),
           isEdited: false
         }))
       })),
@@ -624,7 +632,7 @@ const ManagerScreen = () => {
         else newWeekContributions[key].midweek += weight;
       };
 
-      justiceData.schedule.forEach(day => {
+      (justiceData.schedule || []).forEach(day => {
         const isWeekend = day.isWeekend || day.shortName === "ה'";
         const weight = day.shortName === "ש'" ? 0.5 : 1;
         (day.morning || []).forEach(s => addToContributions(s, isWeekend, weight));
@@ -1734,6 +1742,49 @@ const ManagerScreen = () => {
 
                 {algorithmResult && (
                   <div style={{ backgroundColor: 'rgba(16,185,129,0.05)', border: '1px solid var(--secondary-color)', padding: '1.5rem', borderRadius: '8px', marginBottom: '1.5rem', textAlign: 'center' }}>
+                    {algorithmResult.conflicts && algorithmResult.conflicts.length > 0 && (
+                      <div style={{
+                        backgroundColor: 'rgba(245, 158, 11, 0.12)',
+                        border: '1.5px solid #f59e0b',
+                        borderRadius: '10px',
+                        padding: '1.25rem 1.5rem',
+                        marginBottom: '1.5rem',
+                        textAlign: 'right'
+                      }}>
+                        <h5 style={{
+                          color: '#f59e0b',
+                          fontSize: '1.15rem',
+                          margin: '0 0 0.75rem 0',
+                          display: 'flex',
+                          alignItems: 'center',
+                          gap: '0.6rem',
+                          fontWeight: 'bold'
+                        }}>
+                          <AlertTriangle size={22} color="#f59e0b" />
+                          השיבוץ נוצר עם חוסרים בכוח אדם – הושארו משבצות פנויות לשיבוץ ידני
+                        </h5>
+                        <ul style={{
+                          listStyle: 'disc',
+                          paddingRight: '1.5rem',
+                          margin: '0 0 0.75rem 0',
+                          color: 'var(--text-primary)',
+                          fontSize: '0.9rem',
+                          lineHeight: 1.6
+                        }}>
+                          {algorithmResult.conflicts.map((c, i) => (
+                            <li key={i} style={{ marginBottom: '0.35rem', whiteSpace: 'pre-line' }}>{c}</li>
+                          ))}
+                        </ul>
+                        <p style={{
+                          margin: 0,
+                          fontSize: '0.85rem',
+                          color: 'var(--text-secondary)'
+                        }}>
+                          💡 <strong>מה לעשות כעת?</strong> לחץ על המשבצות הפנויות בטבלה למטה כדי לבחור חייל ולשבצו ידנית, או העבר את השבצ״ק לשלב 5.
+                        </p>
+                      </div>
+                    )}
+
                     <h5 style={{ color: 'var(--secondary-color)', fontSize: '1.5rem', marginBottom: '1.25rem', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '0.75rem' }}>
                       <CheckCircle2 size={28} /> דוח שיבוץ תורנויות הושלם!
                     </h5>
@@ -1890,7 +1941,9 @@ const ManagerScreen = () => {
                                       );
                                     }
                                     const s = filteredMorning[i];
-                                    return s ? (
+                                    const isEmpty = !s || !s.name || s.isSlotEmpty;
+
+                                    return (s && !isEmpty) ? (
                                       <div 
                                         key={i} 
                                         onClick={() => openPreviewEdit(idx, 'morning', s.origIdx, s, day.shortName, dayDateStr)}
@@ -1908,15 +1961,28 @@ const ManagerScreen = () => {
                                     ) : (
                                       <div 
                                         key={i} 
-                                        onClick={() => openPreviewEdit(idx, 'morning', -1, null, day.shortName, dayDateStr)}
-                                        title="לחץ להוספת תורן בוקר"
+                                        onClick={() => openPreviewEdit(idx, 'morning', s ? s.origIdx : -1, s || null, day.shortName, dayDateStr)}
+                                        title="משבצת פנויה - לחץ לשיבוץ חייל"
                                         style={{ 
-                                          padding: '0.4rem', 
-                                          borderBottom: i < maxRows - 1 ? '1px solid #eee' : 'none',
-                                          cursor: 'pointer'
+                                          padding: '0.35rem 0.4rem', 
+                                          borderBottom: i < maxRows - 1 ? '1px solid #eee' : 'none', 
+                                          backgroundColor: '#fffbeb',
+                                          color: '#b45309',
+                                          border: '1.5px dashed #f59e0b',
+                                          borderRadius: '4px',
+                                          margin: '2px',
+                                          cursor: 'pointer',
+                                          userSelect: 'none',
+                                          fontSize: '0.82rem',
+                                          fontWeight: 'bold',
+                                          display: 'flex',
+                                          alignItems: 'center',
+                                          justifyContent: 'center',
+                                          gap: '0.35rem'
                                         }}
                                       >
-                                        &nbsp;
+                                        <Plus size={13} color="#b45309" />
+                                        <span>משבצת פנויה (שבץ)</span>
                                       </div>
                                     );
                                   })}
@@ -1936,7 +2002,9 @@ const ManagerScreen = () => {
                                       );
                                     }
                                     const s = filteredEvening[i];
-                                    return s ? (
+                                    const isEmpty = !s || !s.name || s.isSlotEmpty;
+
+                                    return (s && !isEmpty) ? (
                                       <div 
                                         key={i} 
                                         onClick={() => openPreviewEdit(idx, 'evening', s.origIdx, s, day.shortName, dayDateStr)}
@@ -1954,15 +2022,28 @@ const ManagerScreen = () => {
                                     ) : (
                                       <div 
                                         key={i} 
-                                        onClick={() => openPreviewEdit(idx, 'evening', -1, null, day.shortName, dayDateStr)}
-                                        title="לחץ להוספת תורן ערב"
+                                        onClick={() => openPreviewEdit(idx, 'evening', s ? s.origIdx : -1, s || null, day.shortName, dayDateStr)}
+                                        title="משבצת פנויה - לחץ לשיבוץ חייל"
                                         style={{ 
-                                          padding: '0.4rem', 
-                                          borderBottom: i < maxRows - 1 ? '1px solid #eee' : 'none',
-                                          cursor: 'pointer'
+                                          padding: '0.35rem 0.4rem', 
+                                          borderBottom: i < maxRows - 1 ? '1px solid #eee' : 'none', 
+                                          backgroundColor: '#fffbeb',
+                                          color: '#b45309',
+                                          border: '1.5px dashed #f59e0b',
+                                          borderRadius: '4px',
+                                          margin: '2px',
+                                          cursor: 'pointer',
+                                          userSelect: 'none',
+                                          fontSize: '0.82rem',
+                                          fontWeight: 'bold',
+                                          display: 'flex',
+                                          alignItems: 'center',
+                                          justifyContent: 'center',
+                                          gap: '0.35rem'
                                         }}
                                       >
-                                        &nbsp;
+                                        <Plus size={13} color="#b45309" />
+                                        <span>משבצת פנויה (שבץ)</span>
                                       </div>
                                     );
                                   })}
@@ -2208,14 +2289,14 @@ const ManagerScreen = () => {
               <span style={{ fontSize: '0.85rem', padding: '0.3rem 0.8rem', borderRadius: '20px', backgroundColor: 'rgba(16, 185, 129, 0.15)', color: 'var(--secondary-color)', border: '1px solid rgba(16, 185, 129, 0.3)', display: 'inline-flex', alignItems: 'center', gap: '0.35rem', fontWeight: 600 }}>
                 <CheckCircle2 size={15} /> הועבר לטבלת הצדק
               </span>
-            ) : (justiceData && justiceData.schedule && justiceData.schedule.length > 0) ? (
+            ) : (justiceData && Array.isArray(justiceData.schedule) && justiceData.schedule.length > 0) ? (
               <span style={{ fontSize: '0.85rem', padding: '0.3rem 0.8rem', borderRadius: '20px', backgroundColor: 'rgba(245, 158, 11, 0.15)', color: '#F59E0B', border: '1px solid rgba(245, 158, 11, 0.3)', display: 'inline-flex', alignItems: 'center', gap: '0.35rem', fontWeight: 500 }}>
                 טיוטת שבצ״ק בעריכה
               </span>
             ) : null}
           </div>
           
-          {(justiceData && justiceData.schedule && justiceData.schedule.length > 0) ? (
+          {(justiceData && Array.isArray(justiceData.schedule) && justiceData.schedule.length > 0) ? (
             <div className="animate-fade-in" style={{ textAlign: 'center' }}>
               {/* סרגל הגדרת שבוע לחיילים ושיתוף קישור ייעודי */}
               <div style={{
@@ -2344,7 +2425,7 @@ const ManagerScreen = () => {
                     </tr>
                   </thead>
                   <tbody>
-                    {justiceData.schedule.map((day, dayIdx) => {
+                    {(justiceData.schedule || []).map((day, dayIdx) => {
                       const dayDateStr = day.dateStr || formatDayDate(day.shortName, justiceData.startDate || weekStartDate);
                       return (
                         <tr key={dayIdx}>
@@ -3484,7 +3565,7 @@ const ManagerScreen = () => {
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.25rem', borderBottom: '1px solid rgba(255,255,255,0.1)', paddingBottom: '0.75rem' }}>
               <h3 style={{ margin: 0, fontSize: '1.25rem', display: 'flex', alignItems: 'center', gap: '0.5rem', color: 'var(--primary-color)' }}>
                 <PenLine size={22} />
-                {previewEditModal.slotIdx >= 0 ? 'עריכת תורן בשיבוץ' : 'הוספת תורן לשיבוץ'}
+                {previewEditModal.slotIdx >= 0 ? (previewEditModal.soldier?.name ? 'עריכת תורן בשיבוץ' : 'שיבוץ חייל למשבצת פנויה') : 'הוספת תורן לשיבוץ'}
               </h3>
               <button 
                 type="button"
@@ -3529,8 +3610,10 @@ const ManagerScreen = () => {
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.5rem' }}>
                   <span><strong>יום:</strong> {previewEditModal.dayShortName} {previewEditModal.dateStr && `(${previewEditModal.dateStr})`}</span>
                   <span><strong>משמרת:</strong> {previewEditModal.shiftTime === 'morning' ? 'בוקר ☀️' : 'ערב 🌙'}</span>
-                  {previewEditModal.soldier && (
+                  {previewEditModal.soldier?.name ? (
                     <span><strong>שם נוכחי:</strong> <span style={{ color: 'var(--secondary-color)', fontWeight: 'bold' }}>{previewEditModal.soldier.name}</span></span>
+                  ) : (
+                    <span><strong>סטטוס:</strong> <span style={{ color: '#f59e0b', fontWeight: 'bold' }}>משבצת פנויה לשיבוץ</span></span>
                   )}
                 </div>
               )}
@@ -3670,7 +3753,7 @@ const ManagerScreen = () => {
                   style={{ backgroundColor: 'rgba(239, 68, 68, 0.15)', color: '#f87171', border: '1px solid rgba(239, 68, 68, 0.4)', padding: '0.6rem 1rem', fontSize: '0.9rem', display: 'flex', alignItems: 'center', gap: '0.35rem', marginLeft: 'auto' }}
                   title="מחק חייל זה ממשמרת זו"
                 >
-                  <Trash2 size={16} /> מחק תורן
+                  <Trash2 size={16} /> {previewEditModal.soldier?.name ? 'מחק תורן מהמשמרת' : 'בטל משבצת זו'}
                 </button>
               )}
               <button 
