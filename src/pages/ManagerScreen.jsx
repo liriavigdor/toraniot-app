@@ -1,8 +1,8 @@
 import React, { useState, useEffect } from 'react';
-import { ClipboardCheck, CheckCircle2, AlertCircle, ArrowDown, FileText, XCircle, Share2, ChevronDown, ChevronUp, BrainCircuit, MessageSquareText, FileCheck, Unlock, PenLine, CalendarDays, ChevronLeft, ChevronRight, Plus, Trash2, Scale, Radio, Search, Filter, RotateCcw, AlertTriangle, GraduationCap, RefreshCw, UserPlus } from 'lucide-react';
+import { ClipboardCheck, CheckCircle2, AlertCircle, ArrowDown, FileText, XCircle, Share2, ChevronDown, ChevronUp, BrainCircuit, MessageSquareText, FileCheck, Unlock, PenLine, CalendarDays, ChevronLeft, ChevronRight, Plus, Trash2, Scale, Radio, Search, Filter, RotateCcw, AlertTriangle, GraduationCap, RefreshCw, UserPlus, Archive, Download } from 'lucide-react';
 import html2canvas from 'html2canvas';
 import { db } from '../firebase/firebase';
-import { doc, collection, onSnapshot, setDoc, getDoc, serverTimestamp } from 'firebase/firestore';
+import { doc, collection, onSnapshot, setDoc, getDoc, deleteDoc, serverTimestamp } from 'firebase/firestore';
 import { generateSchedule, SchedulingConflictError, kesherDaysToKitchenShifts } from '../utils/algorithm';
 import { getDefaultSunday, formatDayDate, getWeekRangeStr, addDaysToDateStr } from '../utils/dateUtils';
 import { createEmptyScheduleFromKitchen, syncScheduleWithKitchenRequirements } from '../utils/scheduleUtils';
@@ -37,7 +37,9 @@ const ManagerScreen = () => {
   const [justiceData, setJusticeData] = useState(null);
   const [historyData, setHistoryData] = useState({});
   const [kesherEntries, setKesherEntries] = useState([]);
-  const [activeTab, setActiveTab] = useState('schedule'); // 'schedule' | 'justice'
+  const [archivedWeeks, setArchivedWeeks] = useState([]);
+  const [expandedArchiveId, setExpandedArchiveId] = useState(null);
+  const [activeTab, setActiveTab] = useState('schedule'); // 'schedule' | 'justice' | 'archive'
 
   const [kesherSoldierKey, setKesherSoldierKey] = useState('');
   const [kesherDaysCount, setKesherDaysCount] = useState('1');
@@ -141,12 +143,25 @@ const ManagerScreen = () => {
       }
     });
 
+    // 6. האזנה לארכיון טבלאות הבדיעבד
+    const unsubArchive = onSnapshot(collection(db, 'justiceArchive'), (snapshot) => {
+      const items = [];
+      snapshot.forEach(d => items.push({ id: d.id, ...d.data() }));
+      items.sort((a, b) => {
+        const keyA = a.startDate || a.signedAt || a.id || '';
+        const keyB = b.startDate || b.signedAt || b.id || '';
+        return keyB.localeCompare(keyA);
+      });
+      setArchivedWeeks(items);
+    });
+
     return () => {
       unsubKitchen();
       unsubDepartments();
       unsubJustice();
       unsubHistory();
       unsubKesher();
+      unsubArchive();
     };
   }, []);
 
@@ -656,13 +671,28 @@ const ManagerScreen = () => {
         await graduateGraceWeekSoldiers();
       }
 
+      const signedAtIso = new Date().toISOString();
+      const effectiveStartDate = justiceData.startDate || weekStartDate || signedAtIso.split('T')[0];
+      const archiveId = effectiveStartDate.replace(/[^0-9a-zA-Z_-]/g, '_');
+
       await setDoc(doc(db, 'justiceTable', 'current'), {
         ...justiceData,
         isSigned: true,
-        signedAt: new Date().toISOString(),
+        signedAt: signedAtIso,
         signedBy: 'מנהל תורנויות',
         historyApplied: true,
         weekContributions: newWeekContributions
+      });
+
+      // שמירה אוטומטית לארכיון טבלאות הבדיעבד (justiceArchive)
+      await setDoc(doc(db, 'justiceArchive', archiveId), {
+        id: archiveId,
+        startDate: effectiveStartDate,
+        weekTitle: justiceData.weekTitle || 'שבוע פלס״ם',
+        schedule: justiceData.schedule || [],
+        weekContributions: newWeekContributions,
+        signedAt: signedAtIso,
+        signedBy: signerName || 'מנהל תורנויות'
       });
 
       setSignSuccessMessage(true);
@@ -1280,6 +1310,135 @@ const ManagerScreen = () => {
     }
   };
 
+  // מחיקת רשומה מארכיון הבדיעבד (לא משפיע על המונים בטבלת הצדק)
+  const handleDeleteArchiveEntry = async (archiveId, label) => {
+    if (!window.confirm(`למחוק את השבוע "${label}" מהארכיון?\n\nהמחיקה היא מהארכיון בלבד ואינה משנה את ספירת המשמרות בטבלת הצדק.`)) {
+      return;
+    }
+    try {
+      await deleteDoc(doc(db, 'justiceArchive', archiveId));
+      if (expandedArchiveId === archiveId) setExpandedArchiveId(null);
+    } catch (err) {
+      console.error("Error deleting archive entry:", err);
+      alert("שגיאה במחיקת רשומת ארכיון: " + err.message);
+    }
+  };
+
+  // ייצוא מסמך HTML מסודר (מוכן להדפסה/PDF) של כל טבלאות הבדיעבד בארכיון
+  const handleExportArchiveDoc = (weeksList = archivedWeeks) => {
+    if (!weeksList || weeksList.length === 0) {
+      alert("אין עדיין טבלאות שמורות בארכיון לייצוא.");
+      return;
+    }
+
+    const deptColors = {
+      'תקשוב': '#bae6fd',
+      'לוגיסטיקה': '#fef08a',
+      'טנ"א': '#bbf7d0',
+      'משא"ן': '#fbcfe8'
+    };
+
+    const escapeHtml = (str) => String(str || '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+
+    const tablesHtml = weeksList.map((week) => {
+      const sched = Array.isArray(week.schedule) ? week.schedule : [];
+      const firstDate = sched[0]?.dateStr || week.startDate || '';
+      const lastDate = sched[sched.length - 1]?.dateStr || '';
+      const rangeTitle = firstDate && lastDate ? `${firstDate} - ${lastDate}` : (week.startDate || week.id);
+      const signedDateStr = week.signedAt ? new Date(week.signedAt).toLocaleString('he-IL') : '';
+
+      const rowsHtml = sched.map((day) => {
+        const morning = (day.morning || []).filter(s => s && s.name && !s.isSlotEmpty);
+        const evening = (day.evening || []).filter(s => s && s.name && !s.isSlotEmpty);
+        const maxRows = Math.max(morning.length, evening.length, 1);
+
+        let dayRows = '';
+        for (let i = 0; i < maxRows; i++) {
+          const m = morning[i];
+          const e = evening[i];
+          const mBg = m ? (deptColors[m.department] || '#f3f4f6') : '#ffffff';
+          const eBg = e ? (deptColors[e.department] || '#f3f4f6') : '#ffffff';
+          const dayCell = i === 0
+            ? `<td rowspan="${maxRows}" class="day-cell"><strong>${escapeHtml(day.shortName || day.dayName || '')}</strong><br/><span class="date-sub">${escapeHtml(day.dateStr || '')}</span></td>`
+            : '';
+
+          dayRows += `
+            <tr>
+              ${dayCell}
+              <td style="background:${mBg};">${m ? `${escapeHtml(m.name)} <span class="dept-tag">(${escapeHtml(m.department)})</span>` : ''}</td>
+              <td style="background:${eBg};">${e ? `${escapeHtml(e.name)} <span class="dept-tag">(${escapeHtml(e.department)})</span>` : ''}</td>
+            </tr>
+          `;
+        }
+        return dayRows;
+      }).join('');
+
+      return `
+        <section class="week-block">
+          <div class="week-header">
+            <h2>${escapeHtml(week.weekTitle || 'שבוע פלס״ם')} — ${escapeHtml(rangeTitle)}</h2>
+            <div class="meta">תאריך התחלה: ${escapeHtml(week.startDate || week.id)}${signedDateStr ? ` | הועבר לטבלת הצדק: ${escapeHtml(signedDateStr)}` : ''}</div>
+          </div>
+          <table>
+            <thead>
+              <tr>
+                <th style="width: 18%;">יום ותאריך</th>
+                <th style="width: 41%;">בוקר</th>
+                <th style="width: 41%;">ערב</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${rowsHtml}
+            </tbody>
+          </table>
+        </section>
+      `;
+    }).join('');
+
+    const fullHtml = `<!DOCTYPE html>
+<html lang="he" dir="rtl">
+<head>
+  <meta charset="UTF-8" />
+  <title>ארכיון טבלאות בדיעבד - תורנויות מטבח</title>
+  <style>
+    body { font-family: Arial, Helvetica, sans-serif; direction: rtl; background: #f8fafc; color: #0f172a; margin: 0; padding: 24px; }
+    h1 { text-align: center; margin-bottom: 6px; }
+    .subtitle { text-align: center; color: #475569; margin-bottom: 24px; font-size: 14px; }
+    .week-block { background: #ffffff; border: 1px solid #cbd5e1; border-radius: 10px; padding: 16px; margin-bottom: 28px; page-break-inside: avoid; }
+    .week-header { margin-bottom: 12px; }
+    .week-header h2 { margin: 0 0 4px 0; font-size: 18px; }
+    .meta { color: #64748b; font-size: 13px; }
+    table { width: 100%; border-collapse: collapse; text-align: center; font-size: 14px; }
+    th, td { border: 1px solid #cbd5e1; padding: 6px 8px; }
+    th { background: #e2e8f0; font-weight: bold; }
+    .day-cell { background: #f8fafc; }
+    .date-sub { color: #64748b; font-size: 12px; }
+    .dept-tag { color: #475569; font-size: 11px; }
+    @media print { body { background: #fff; padding: 0; } .week-block { border: none; } }
+  </style>
+</head>
+<body>
+  <h1>ארכיון טבלאות בדיעבד — תורנויות מטבח</h1>
+  <div class="subtitle">הופק בתאריך ${escapeHtml(new Date().toLocaleString('he-IL'))} | סה״כ ${weeksList.length} שבועות</div>
+  ${tablesHtml}
+</body>
+</html>`;
+
+    const blob = new Blob([fullHtml], { type: 'text/html;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `ארכיון_טבלאות_בדיעבד_${new Date().toISOString().split('T')[0]}.html`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+  };
+
   return (
     <div className="animate-fade-in" style={{ maxWidth: '850px', margin: '0 auto', paddingBottom: '3rem' }}>
       
@@ -1330,6 +1489,32 @@ const ManagerScreen = () => {
           {kesherEntries.length > 0 && (
             <span style={{ fontSize: '0.75rem', backgroundColor: 'rgba(255,255,255,0.25)', padding: '0.1rem 0.5rem', borderRadius: '10px', fontWeight: 'bold' }}>
               {kesherEntries.length}
+            </span>
+          )}
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setActiveTab('archive')}
+          className="btn"
+          style={{
+            padding: '0.75rem 1.6rem',
+            fontSize: '1.05rem',
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: '0.6rem',
+            backgroundColor: activeTab === 'archive' ? '#f59e0b' : 'rgba(255, 255, 255, 0.04)',
+            borderColor: activeTab === 'archive' ? '#f59e0b' : 'var(--border-color)',
+            boxShadow: activeTab === 'archive' ? '0 4px 15px rgba(245, 158, 11, 0.35)' : 'none',
+            color: activeTab === 'archive' ? '#0f172a' : 'inherit',
+            fontWeight: activeTab === 'archive' ? 'bold' : 'normal'
+          }}
+        >
+          <Archive size={20} />
+          ארכיון בדיעבד
+          {archivedWeeks.length > 0 && (
+            <span style={{ fontSize: '0.75rem', backgroundColor: activeTab === 'archive' ? 'rgba(15,23,42,0.2)' : 'rgba(255,255,255,0.2)', padding: '0.1rem 0.5rem', borderRadius: '10px', fontWeight: 'bold' }}>
+              {archivedWeeks.length}
             </span>
           )}
         </button>
@@ -3373,6 +3558,180 @@ const ManagerScreen = () => {
             </div>
           </div>
 
+        </div>
+      )}
+
+      {activeTab === 'archive' && (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '1.5rem' }}>
+          <div className="glass-panel" style={{ width: '100%' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '1rem', marginBottom: '0.75rem' }}>
+              <div>
+                <h4 style={{ fontSize: '1.35rem', margin: 0, display: 'inline-flex', alignItems: 'center', gap: '0.6rem', color: '#fbbf24' }}>
+                  <Archive size={24} /> ארכיון טבלאות בדיעבד
+                </h4>
+                <p style={{ margin: '0.4rem 0 0 0', fontSize: '0.9rem', color: 'var(--text-secondary)' }}>
+                  כל שבצ״ק שנחתם והועבר לטבלת הצדק נשמר כאן אוטומטית עם כל הימים והמשמרות שבוצעו בפועל.
+                </p>
+              </div>
+              {archivedWeeks.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => handleExportArchiveDoc(archivedWeeks)}
+                  className="btn"
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '0.5rem',
+                    backgroundColor: '#f59e0b',
+                    borderColor: '#f59e0b',
+                    color: '#0f172a',
+                    fontWeight: 'bold',
+                    padding: '0.6rem 1.2rem'
+                  }}
+                >
+                  <Download size={18} />
+                  הורד מסמך של כל הארכיון ({archivedWeeks.length})
+                </button>
+              )}
+            </div>
+          </div>
+
+          {archivedWeeks.length === 0 ? (
+            <div className="glass-panel" style={{ textAlign: 'center', padding: '2.5rem 1.5rem', color: 'var(--text-secondary)' }}>
+              <Archive size={42} style={{ opacity: 0.4, marginBottom: '0.75rem' }} />
+              <div style={{ fontSize: '1.1rem', fontWeight: 500, marginBottom: '0.35rem', color: 'var(--text-primary)' }}>
+                הארכיון עדיין ריק
+              </div>
+              <div style={{ fontSize: '0.9rem' }}>
+                מרגע זה והלאה, בכל פעם שתלחץ על <strong>״חתום ואשר – עדכן לטבלת הצדק״</strong>, טבלת השבוע תישמר כאן אוטומטית.
+              </div>
+            </div>
+          ) : (
+            archivedWeeks.map((week, wIdx) => {
+              const sched = Array.isArray(week.schedule) ? week.schedule : [];
+              const firstDate = sched[0]?.dateStr || week.startDate || '';
+              const lastDate = sched[sched.length - 1]?.dateStr || '';
+              const rangeLabel = firstDate && lastDate ? `${firstDate} - ${lastDate}` : (week.startDate || week.id);
+              const isExpanded = expandedArchiveId === week.id || (expandedArchiveId === null && wIdx === 0);
+              const deptColors = {
+                'תקשוב': '#bae6fd',
+                'לוגיסטיקה': '#fef08a',
+                'טנ"א': '#bbf7d0',
+                'משא"ן': '#fbcfe8'
+              };
+
+              return (
+                <div key={week.id} className="glass-panel" style={{ width: '100%', padding: '1.25rem' }}>
+                  <div
+                    style={{
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      alignItems: 'center',
+                      flexWrap: 'wrap',
+                      gap: '0.75rem',
+                      cursor: 'pointer'
+                    }}
+                    onClick={() => setExpandedArchiveId(isExpanded ? '__none__' : week.id)}
+                  >
+                    <div>
+                      <div style={{ fontSize: '1.15rem', fontWeight: 'bold', display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                        <CalendarDays size={18} color="#fbbf24" />
+                        <span>{week.weekTitle || 'שבוע פלס״ם'}</span>
+                        <span style={{ color: '#fbbf24' }}>({rangeLabel})</span>
+                      </div>
+                      <div style={{ fontSize: '0.82rem', color: 'var(--text-secondary)', marginTop: '0.2rem' }}>
+                        {week.signedAt ? `נחתם בתאריך ${new Date(week.signedAt).toLocaleString('he-IL')}` : `תאריך התחלה: ${week.startDate || week.id}`}
+                      </div>
+                    </div>
+
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }} onClick={(e) => e.stopPropagation()}>
+                      <button
+                        type="button"
+                        onClick={() => handleExportArchiveDoc([week])}
+                        className="btn"
+                        title="הורד מסמך של שבוע זה בלבד"
+                        style={{ padding: '0.35rem 0.7rem', fontSize: '0.82rem', display: 'inline-flex', alignItems: 'center', gap: '0.35rem' }}
+                      >
+                        <Download size={14} /> הורד
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteArchiveEntry(week.id, `${week.weekTitle || 'שבוע'} (${rangeLabel})`)}
+                        className="btn"
+                        title="מחק מהארכיון"
+                        style={{ padding: '0.35rem 0.6rem', fontSize: '0.82rem', color: '#f87171', borderColor: 'rgba(248, 113, 113, 0.35)' }}
+                      >
+                        <Trash2 size={14} />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setExpandedArchiveId(isExpanded ? '__none__' : week.id)}
+                        className="btn"
+                        style={{ padding: '0.35rem 0.55rem' }}
+                      >
+                        {isExpanded ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
+                      </button>
+                    </div>
+                  </div>
+
+                  {isExpanded && (
+                    <div style={{ marginTop: '1rem', overflowX: 'auto', backgroundColor: '#ffffff', borderRadius: '8px', padding: '0.75rem', color: '#0f172a' }}>
+                      <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'center', fontSize: '0.9rem', direction: 'rtl' }}>
+                        <thead>
+                          <tr style={{ backgroundColor: '#f1f5f9', borderBottom: '2px solid #cbd5e1' }}>
+                            <th style={{ padding: '0.5rem', border: '1px solid #cbd5e1', width: '20%' }}>יום ותאריך</th>
+                            <th style={{ padding: '0.5rem', border: '1px solid #cbd5e1', width: '40%' }}>בוקר</th>
+                            <th style={{ padding: '0.5rem', border: '1px solid #cbd5e1', width: '40%' }}>ערב</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {sched.map((day, dIdx) => {
+                            const morning = (day.morning || []).filter(s => s && s.name && !s.isSlotEmpty);
+                            const evening = (day.evening || []).filter(s => s && s.name && !s.isSlotEmpty);
+                            const maxRows = Math.max(morning.length, evening.length, 1);
+
+                            return Array.from({ length: maxRows }).map((_, rIdx) => {
+                              const m = morning[rIdx];
+                              const e = evening[rIdx];
+                              return (
+                                <tr key={`${dIdx}-${rIdx}`}>
+                                  {rIdx === 0 && (
+                                    <td
+                                      rowSpan={maxRows}
+                                      style={{ padding: '0.45rem', border: '1px solid #cbd5e1', backgroundColor: '#f8fafc', fontWeight: 'bold' }}
+                                    >
+                                      <div>{day.shortName || day.dayName}</div>
+                                      <div style={{ fontSize: '0.75rem', color: '#64748b', fontWeight: 'normal' }}>{day.dateStr}</div>
+                                    </td>
+                                  )}
+                                  <td style={{ padding: '0.4rem', border: '1px solid #cbd5e1', backgroundColor: m ? (deptColors[m.department] || '#f3f4f6') : '#ffffff' }}>
+                                    {m ? (
+                                      <>
+                                        <span style={{ fontWeight: 500 }}>{m.name}</span>
+                                        {m.department && <span style={{ fontSize: '0.72rem', color: '#475569', marginRight: '0.25rem' }}>({m.department})</span>}
+                                      </>
+                                    ) : ''}
+                                  </td>
+                                  <td style={{ padding: '0.4rem', border: '1px solid #cbd5e1', backgroundColor: e ? (deptColors[e.department] || '#f3f4f6') : '#ffffff' }}>
+                                    {e ? (
+                                      <>
+                                        <span style={{ fontWeight: 500 }}>{e.name}</span>
+                                        {e.department && <span style={{ fontSize: '0.72rem', color: '#475569', marginRight: '0.25rem' }}>({e.department})</span>}
+                                      </>
+                                    ) : ''}
+                                  </td>
+                                </tr>
+                              );
+                            });
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </div>
+              );
+            })
+          )}
         </div>
       )}
 
