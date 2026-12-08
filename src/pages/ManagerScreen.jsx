@@ -826,7 +826,9 @@ const ManagerScreen = () => {
       isSlotEmpty: true,
       originalName: '',
       originalDepartment: '',
-      isEdited: false
+      isEdited: false,
+      editedBySoldier: false,
+      editedByName: ''
     };
     await setDoc(doc(db, 'justiceTable', 'current'), {
       ...justiceData,
@@ -860,6 +862,8 @@ const ManagerScreen = () => {
         originalName: oldOrigName,
         originalDepartment: oldOrigDep,
         isEdited: isNowDifferent,
+        editedBySoldier: false,
+        editedByName: '',
         isSlotEmpty: false
     };
 
@@ -890,6 +894,8 @@ const ManagerScreen = () => {
       originalName: null,
       originalDepartment: null,
       isEdited: true,
+      editedBySoldier: false,
+      editedByName: '',
       isAdded: true
     });
 
@@ -2574,7 +2580,11 @@ const ManagerScreen = () => {
                   </span>
                   <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem', fontSize: '0.82rem', color: '#34d399', backgroundColor: 'rgba(16, 185, 129, 0.12)', padding: '0.3rem 0.8rem', borderRadius: '6px', border: '1px solid rgba(16, 185, 129, 0.35)', fontWeight: 500 }}>
                     <span style={{ width: '9px', height: '9px', borderRadius: '50%', backgroundColor: '#10B981', display: 'inline-block' }}></span>
-                    משבצת ירוקה = תורן ששובץ
+                    משבצת ירוקה = עודכן ע״י מנהל
+                  </span>
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem', fontSize: '0.82rem', color: '#fb923c', backgroundColor: 'rgba(249, 115, 22, 0.14)', padding: '0.3rem 0.8rem', borderRadius: '6px', border: '1px solid rgba(249, 115, 22, 0.45)', fontWeight: 500 }}>
+                    <span style={{ width: '9px', height: '9px', borderRadius: '50%', backgroundColor: '#f97316', display: 'inline-block' }}></span>
+                    משבצת כתומה = שינוי עצמי ע״י חייל (שונה מהשבצ״ק המקורי)
                   </span>
                 </div>
 
@@ -2651,6 +2661,7 @@ const ManagerScreen = () => {
                             {(day.morning || []).map((s, idx) => {
                               const isEmpty = !s.name || s.isSlotEmpty;
                               if (isEmpty) {
+                                const wasRemovedBySoldier = Boolean(s.editedBySoldier && s.originalName);
                                 return (
                                   <div
                                     key={idx}
@@ -2658,21 +2669,22 @@ const ManagerScreen = () => {
                                       padding: '0.45rem',
                                       borderBottom: idx < day.morning.length - 1 ? '1px solid rgba(255,255,255,0.05)' : 'none',
                                       cursor: 'pointer',
-                                      backgroundColor: 'rgba(99, 102, 241, 0.08)',
-                                      border: '1.5px dashed rgba(99, 102, 241, 0.45)',
+                                      backgroundColor: wasRemovedBySoldier ? 'rgba(249, 115, 22, 0.14)' : 'rgba(99, 102, 241, 0.08)',
+                                      border: wasRemovedBySoldier ? '1.5px dashed rgba(249, 115, 22, 0.7)' : '1.5px dashed rgba(99, 102, 241, 0.45)',
                                       borderRadius: '4px',
                                       margin: '0.2rem',
                                       display: 'flex',
                                       alignItems: 'center',
                                       justifyContent: 'center',
+                                      flexWrap: 'wrap',
                                       gap: '0.35rem',
-                                      color: '#a5b4fc',
+                                      color: wasRemovedBySoldier ? '#fdba74' : '#a5b4fc',
                                       fontSize: '0.82rem',
                                       fontWeight: 600,
                                       transition: 'all 0.2s'
                                     }}
                                     onClick={() => setEditingShift({ dayIdx, shiftTime: 'morning', idx, oldPerson: s })}
-                                    title="משבצת פנויה - לחץ לשיבוץ תורן"
+                                    title={wasRemovedBySoldier ? `החייל ${s.originalName} הסיר את עצמו מהשבצ״ק המקורי` : 'משבצת פנויה - לחץ לשיבוץ תורן'}
                                   >
                                     {editingShift?.dayIdx === dayIdx && editingShift?.shiftTime === 'morning' && editingShift?.idx === idx ? (
                                       <select
@@ -2697,14 +2709,15 @@ const ManagerScreen = () => {
                                       </select>
                                     ) : (
                                       <>
-                                        <Plus size={13} color="var(--primary-color)" />
-                                        <span>משבצת פנויה #{idx + 1}</span>
+                                        <Plus size={13} color={wasRemovedBySoldier ? '#fb923c' : 'var(--primary-color)'} />
+                                        <span>{wasRemovedBySoldier ? `הוסר ע״י חייל (מקור: ${s.originalName})` : `משבצת פנויה #${idx + 1}`}</span>
                                       </>
                                     )}
                                   </div>
                                 );
                               }
 
+                              const isSoldierDeviation = Boolean(s.editedBySoldier && (s.name || '').trim() !== (s.originalName || '').trim());
                               const isSlotEdited = s.isEdited || s.isAdded || (s.originalName && (s.name !== s.originalName || s.department !== s.originalDepartment));
                               return (
                                 <div 
@@ -2713,12 +2726,12 @@ const ManagerScreen = () => {
                                     padding: '0.5rem', 
                                     borderBottom: idx < day.morning.length - 1 ? '1px solid rgba(255,255,255,0.05)' : 'none', 
                                     cursor: 'pointer', 
-                                    backgroundColor: isSlotEdited ? 'rgba(16, 185, 129, 0.22)' : 'rgba(255,255,255,0.02)',
-                                    borderRight: isSlotEdited ? '3px solid #10B981' : 'none',
+                                    backgroundColor: isSoldierDeviation ? 'rgba(249, 115, 22, 0.22)' : (isSlotEdited ? 'rgba(16, 185, 129, 0.22)' : 'rgba(255,255,255,0.02)'),
+                                    borderRight: isSoldierDeviation ? '3px solid #f97316' : (isSlotEdited ? '3px solid #10B981' : 'none'),
                                     transition: 'all 0.2s' 
                                   }} 
                                   onClick={() => setEditingShift({ dayIdx, shiftTime: 'morning', idx, oldPerson: s })} 
-                                  title="לחץ להחלפה, ריקון או להסרת התורן"
+                                  title={isSoldierDeviation ? `שינוי עצמי ע״י חייל (שבצ״ק מקורי: ${s.originalName || 'משבצת ריקה'}) — לחץ לאישור או עריכה` : 'לחץ להחלפה, ריקון או להסרת התורן'}
                                 >
                                    {editingShift?.dayIdx === dayIdx && editingShift?.shiftTime === 'morning' && editingShift?.idx === idx ? (
                                      <select 
@@ -2745,14 +2758,18 @@ const ManagerScreen = () => {
                                    ) : (() => {
                                      const isSoldierActive = departmentsData.some(d => (d.departmentName || '').trim() === (s.department || '').trim() && (d.soldiers || []).some(ds => (ds.name || '').trim() === (s.name || '').trim()));
                                      return (
-                                       <span style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', gap: '0.35rem', color: !isSoldierActive ? '#f87171' : (isSlotEdited ? '#34d399' : 'var(--text-primary)'), fontWeight: isSlotEdited || !isSoldierActive ? 600 : 'normal', flexWrap: 'wrap' }}>
-                                         {s.name} <span style={{ fontSize: '0.75rem', opacity: isSlotEdited ? 0.9 : 0.6 }}>({s.department})</span>
+                                       <span style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', gap: '0.35rem', color: !isSoldierActive ? '#f87171' : (isSoldierDeviation ? '#fb923c' : (isSlotEdited ? '#34d399' : 'var(--text-primary)')), fontWeight: isSoldierDeviation || isSlotEdited || !isSoldierActive ? 600 : 'normal', flexWrap: 'wrap' }}>
+                                         {s.name} <span style={{ fontSize: '0.75rem', opacity: isSoldierDeviation || isSlotEdited ? 0.9 : 0.6 }}>({s.department})</span>
                                          {!isSoldierActive && (
                                            <span style={{ fontSize: '0.65rem', backgroundColor: 'rgba(239, 68, 68, 0.25)', color: '#fca5a5', padding: '0.1rem 0.35rem', borderRadius: '4px', border: '1px solid rgba(239, 68, 68, 0.5)', fontWeight: 'bold' }}>
                                              ⚠️ הוסר/ה מהמחלקה
                                            </span>
                                          )}
-                                         {isSlotEdited && isSoldierActive ? (
+                                         {isSoldierDeviation && isSoldierActive ? (
+                                           <span style={{ fontSize: '0.68rem', backgroundColor: 'rgba(249, 115, 22, 0.3)', color: '#fed7aa', padding: '0.1rem 0.35rem', borderRadius: '4px', border: '1px solid rgba(249, 115, 22, 0.55)' }}>
+                                             שינוי עצמי
+                                           </span>
+                                         ) : isSlotEdited && isSoldierActive ? (
                                            <span style={{ fontSize: '0.68rem', backgroundColor: 'rgba(16, 185, 129, 0.35)', color: '#a7f3d0', padding: '0.1rem 0.35rem', borderRadius: '4px', border: '1px solid rgba(16, 185, 129, 0.5)' }}>
                                              עודכן
                                            </span>
@@ -2848,6 +2865,7 @@ const ManagerScreen = () => {
                             {(day.evening || []).map((s, idx) => {
                               const isEmpty = !s.name || s.isSlotEmpty;
                               if (isEmpty) {
+                                const wasRemovedBySoldier = Boolean(s.editedBySoldier && s.originalName);
                                 return (
                                   <div
                                     key={idx}
@@ -2855,21 +2873,22 @@ const ManagerScreen = () => {
                                       padding: '0.45rem',
                                       borderBottom: idx < day.evening.length - 1 ? '1px solid rgba(255,255,255,0.05)' : 'none',
                                       cursor: 'pointer',
-                                      backgroundColor: 'rgba(99, 102, 241, 0.08)',
-                                      border: '1.5px dashed rgba(99, 102, 241, 0.45)',
+                                      backgroundColor: wasRemovedBySoldier ? 'rgba(249, 115, 22, 0.14)' : 'rgba(99, 102, 241, 0.08)',
+                                      border: wasRemovedBySoldier ? '1.5px dashed rgba(249, 115, 22, 0.7)' : '1.5px dashed rgba(99, 102, 241, 0.45)',
                                       borderRadius: '4px',
                                       margin: '0.2rem',
                                       display: 'flex',
                                       alignItems: 'center',
                                       justifyContent: 'center',
+                                      flexWrap: 'wrap',
                                       gap: '0.35rem',
-                                      color: '#a5b4fc',
+                                      color: wasRemovedBySoldier ? '#fdba74' : '#a5b4fc',
                                       fontSize: '0.82rem',
                                       fontWeight: 600,
                                       transition: 'all 0.2s'
                                     }}
                                     onClick={() => setEditingShift({ dayIdx, shiftTime: 'evening', idx, oldPerson: s })}
-                                    title="משבצת פנויה - לחץ לשיבוץ תורן"
+                                    title={wasRemovedBySoldier ? `החייל ${s.originalName} הסיר את עצמו מהשבצ״ק המקורי` : 'משבצת פנויה - לחץ לשיבוץ תורן'}
                                   >
                                     {editingShift?.dayIdx === dayIdx && editingShift?.shiftTime === 'evening' && editingShift?.idx === idx ? (
                                       <select
@@ -2894,14 +2913,15 @@ const ManagerScreen = () => {
                                       </select>
                                     ) : (
                                       <>
-                                        <Plus size={13} color="var(--primary-color)" />
-                                        <span>משבצת פנויה #{idx + 1}</span>
+                                        <Plus size={13} color={wasRemovedBySoldier ? '#fb923c' : 'var(--primary-color)'} />
+                                        <span>{wasRemovedBySoldier ? `הוסר ע״י חייל (מקור: ${s.originalName})` : `משבצת פנויה #${idx + 1}`}</span>
                                       </>
                                     )}
                                   </div>
                                 );
                               }
 
+                              const isSoldierDeviation = Boolean(s.editedBySoldier && (s.name || '').trim() !== (s.originalName || '').trim());
                               const isSlotEdited = s.isEdited || s.isAdded || (s.originalName && (s.name !== s.originalName || s.department !== s.originalDepartment));
                               return (
                                 <div 
@@ -2910,12 +2930,12 @@ const ManagerScreen = () => {
                                     padding: '0.5rem', 
                                     borderBottom: idx < day.evening.length - 1 ? '1px solid rgba(255,255,255,0.05)' : 'none', 
                                     cursor: 'pointer', 
-                                    backgroundColor: isSlotEdited ? 'rgba(16, 185, 129, 0.22)' : 'rgba(255,255,255,0.02)',
-                                    borderRight: isSlotEdited ? '3px solid #10B981' : 'none',
+                                    backgroundColor: isSoldierDeviation ? 'rgba(249, 115, 22, 0.22)' : (isSlotEdited ? 'rgba(16, 185, 129, 0.22)' : 'rgba(255,255,255,0.02)'),
+                                    borderRight: isSoldierDeviation ? '3px solid #f97316' : (isSlotEdited ? '3px solid #10B981' : 'none'),
                                     transition: 'all 0.2s' 
                                   }} 
                                   onClick={() => setEditingShift({ dayIdx, shiftTime: 'evening', idx, oldPerson: s })} 
-                                  title="לחץ להחלפה, ריקון או להסרת התורן"
+                                  title={isSoldierDeviation ? `שינוי עצמי ע״י חייל (שבצ״ק מקורי: ${s.originalName || 'משבצת ריקה'}) — לחץ לאישור או עריכה` : 'לחץ להחלפה, ריקון או להסרת התורן'}
                                 >
                                    {editingShift?.dayIdx === dayIdx && editingShift?.shiftTime === 'evening' && editingShift?.idx === idx ? (
                                      <select 
@@ -2942,14 +2962,18 @@ const ManagerScreen = () => {
                                    ) : (() => {
                                      const isSoldierActive = departmentsData.some(d => (d.departmentName || '').trim() === (s.department || '').trim() && (d.soldiers || []).some(ds => (ds.name || '').trim() === (s.name || '').trim()));
                                      return (
-                                       <span style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', gap: '0.35rem', color: !isSoldierActive ? '#f87171' : (isSlotEdited ? '#34d399' : 'var(--text-primary)'), fontWeight: isSlotEdited || !isSoldierActive ? 600 : 'normal', flexWrap: 'wrap' }}>
-                                         {s.name} <span style={{ fontSize: '0.75rem', opacity: isSlotEdited ? 0.9 : 0.6 }}>({s.department})</span>
+                                       <span style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', gap: '0.35rem', color: !isSoldierActive ? '#f87171' : (isSoldierDeviation ? '#fb923c' : (isSlotEdited ? '#34d399' : 'var(--text-primary)')), fontWeight: isSoldierDeviation || isSlotEdited || !isSoldierActive ? 600 : 'normal', flexWrap: 'wrap' }}>
+                                         {s.name} <span style={{ fontSize: '0.75rem', opacity: isSoldierDeviation || isSlotEdited ? 0.9 : 0.6 }}>({s.department})</span>
                                          {!isSoldierActive && (
                                            <span style={{ fontSize: '0.65rem', backgroundColor: 'rgba(239, 68, 68, 0.25)', color: '#fca5a5', padding: '0.1rem 0.35rem', borderRadius: '4px', border: '1px solid rgba(239, 68, 68, 0.5)', fontWeight: 'bold' }}>
                                              ⚠️ הוסר/ה מהמחלקה
                                            </span>
                                          )}
-                                         {isSlotEdited && isSoldierActive ? (
+                                         {isSoldierDeviation && isSoldierActive ? (
+                                           <span style={{ fontSize: '0.68rem', backgroundColor: 'rgba(249, 115, 22, 0.3)', color: '#fed7aa', padding: '0.1rem 0.35rem', borderRadius: '4px', border: '1px solid rgba(249, 115, 22, 0.55)' }}>
+                                             שינוי עצמי
+                                           </span>
+                                         ) : isSlotEdited && isSoldierActive ? (
                                            <span style={{ fontSize: '0.68rem', backgroundColor: 'rgba(16, 185, 129, 0.35)', color: '#a7f3d0', padding: '0.1rem 0.35rem', borderRadius: '4px', border: '1px solid rgba(16, 185, 129, 0.5)' }}>
                                              עודכן
                                            </span>
