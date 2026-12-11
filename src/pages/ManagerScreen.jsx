@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { ClipboardCheck, CheckCircle2, AlertCircle, ArrowDown, FileText, XCircle, Share2, ChevronDown, ChevronUp, BrainCircuit, MessageSquareText, FileCheck, Unlock, PenLine, CalendarDays, ChevronLeft, ChevronRight, Plus, Trash2, Scale, Radio, Search, Filter, RotateCcw, AlertTriangle, GraduationCap, RefreshCw, UserPlus, Archive, Download } from 'lucide-react';
+import { ClipboardCheck, CheckCircle2, AlertCircle, ArrowDown, FileText, XCircle, Share2, ChevronDown, ChevronUp, BrainCircuit, MessageSquareText, FileCheck, Unlock, Lock, Smartphone, PenLine, CalendarDays, ChevronLeft, ChevronRight, Plus, Trash2, Scale, Radio, Search, Filter, RotateCcw, AlertTriangle, GraduationCap, RefreshCw, UserPlus, Archive, Download } from 'lucide-react';
 import html2canvas from 'html2canvas';
 import { db } from '../firebase/firebase';
 import { doc, collection, onSnapshot, setDoc, getDoc, deleteDoc, serverTimestamp } from 'firebase/firestore';
@@ -39,6 +39,8 @@ const ManagerScreen = () => {
   const [kesherEntries, setKesherEntries] = useState([]);
   const [archivedWeeks, setArchivedWeeks] = useState([]);
   const [expandedArchiveId, setExpandedArchiveId] = useState(null);
+  const [lockedDevices, setLockedDevices] = useState([]);
+  const [showDeviceLocks, setShowDeviceLocks] = useState(false);
   const [activeTab, setActiveTab] = useState('schedule'); // 'schedule' | 'justice' | 'archive'
 
   const [kesherSoldierKey, setKesherSoldierKey] = useState('');
@@ -155,6 +157,14 @@ const ManagerScreen = () => {
       setArchivedWeeks(items);
     });
 
+    // 7. האזנה לנעילות טלפונים של חיילים (soldierDevices)
+    const unsubDevices = onSnapshot(collection(db, 'soldierDevices'), (snapshot) => {
+      const list = [];
+      snapshot.forEach(d => list.push({ id: d.id, ...d.data() }));
+      list.sort((a, b) => (a.department || '').localeCompare(b.department || '', 'he') || (a.name || '').localeCompare(b.name || '', 'he'));
+      setLockedDevices(list);
+    });
+
     return () => {
       unsubKitchen();
       unsubDepartments();
@@ -162,6 +172,7 @@ const ManagerScreen = () => {
       unsubHistory();
       unsubKesher();
       unsubArchive();
+      unsubDevices();
     };
   }, []);
 
@@ -1313,6 +1324,33 @@ const ManagerScreen = () => {
       alert("שגיאה באיפוס טבלת הצדק: " + err.message);
     } finally {
       setIsResetting(false);
+    }
+  };
+
+  // איפוס נעילת טלפון מרחוק לחייל בודד
+  const handleResetSoldierDeviceLock = async (lock) => {
+    if (!window.confirm(`לאפס מרחוק את נעילת הטלפון עבור ${lock.name} (${lock.department})?\n\nהטלפון הנוכחי יתנתק והחייל יוכל להתחבר מחדש.`)) {
+      return;
+    }
+    try {
+      await deleteDoc(doc(db, 'soldierDevices', lock.id));
+    } catch (err) {
+      console.error('Error unlocking soldier device:', err);
+      alert('שגיאה באיפוס נעילת הטלפון: ' + err.message);
+    }
+  };
+
+  // איפוס נעילת טלפונים לכל החיילים
+  const handleResetAllDeviceLocks = async () => {
+    if (lockedDevices.length === 0) return;
+    if (!window.confirm(`לאפס את נעילת הטלפונים עבור כל ${lockedDevices.length} החיילים?\n\nכל החיילים יתבקשו להזדהות מחדש בכניסה הבאה.`)) {
+      return;
+    }
+    try {
+      await Promise.all(lockedDevices.map(lock => deleteDoc(doc(db, 'soldierDevices', lock.id))));
+    } catch (err) {
+      console.error('Error unlocking all devices:', err);
+      alert('שגיאה באיפוס כל הנעילות: ' + err.message);
     }
   };
 
@@ -2538,7 +2576,27 @@ const ManagerScreen = () => {
                   )}
                 </div>
 
-                <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
+                  <button
+                    type="button"
+                    onClick={() => setShowDeviceLocks(prev => !prev)}
+                    className="btn btn-secondary"
+                    style={{
+                      padding: '0.35rem 0.85rem',
+                      fontSize: '0.85rem',
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: '0.4rem',
+                      borderColor: 'rgba(245, 158, 11, 0.45)',
+                      color: '#fbbf24',
+                      backgroundColor: showDeviceLocks ? 'rgba(245, 158, 11, 0.2)' : 'rgba(245, 158, 11, 0.08)'
+                    }}
+                    title="צפייה ואיפוס מרחוק של טלפונים שננעלו על משתמשי חיילים"
+                  >
+                    <Smartphone size={15} />
+                    🔒 נעילת טלפונים ({lockedDevices.length})
+                  </button>
+
                   <button
                     type="button"
                     onClick={() => {
@@ -2565,6 +2623,69 @@ const ManagerScreen = () => {
                   </button>
                 </div>
               </div>
+
+              {showDeviceLocks && (
+                <div style={{
+                  marginBottom: '1rem',
+                  padding: '0.9rem 1rem',
+                  borderRadius: '8px',
+                  backgroundColor: 'rgba(245, 158, 11, 0.08)',
+                  border: '1px solid rgba(245, 158, 11, 0.35)',
+                  textAlign: 'right'
+                }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.5rem', marginBottom: '0.65rem' }}>
+                    <div style={{ fontWeight: 600, color: '#fbbf24', display: 'inline-flex', alignItems: 'center', gap: '0.4rem', fontSize: '0.95rem' }}>
+                      <Lock size={16} /> ניהול נעילת טלפונים של חיילים (איפוס מרחוק)
+                    </div>
+                    {lockedDevices.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={handleResetAllDeviceLocks}
+                        className="btn btn-secondary"
+                        style={{ padding: '0.25rem 0.7rem', fontSize: '0.78rem', color: '#f87171', borderColor: 'rgba(239, 68, 68, 0.45)', display: 'inline-flex', alignItems: 'center', gap: '0.3rem' }}
+                      >
+                        <Unlock size={13} /> אפס את כל הנעילות
+                      </button>
+                    )}
+                  </div>
+
+                  {lockedDevices.length === 0 ? (
+                    <div style={{ fontSize: '0.86rem', color: 'var(--text-secondary)' }}>
+                      אין כרגע טלפונים נעולים. ברגע שחייל יתחבר מהטלפון שלו, המשתמש שלו יינעל כאן ותוכל לאפס אותו מרחוק בכל עת.
+                    </div>
+                  ) : (
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem' }}>
+                      {lockedDevices.map(lock => (
+                        <div
+                          key={lock.id}
+                          style={{
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: '0.5rem',
+                            backgroundColor: 'rgba(15, 23, 42, 0.7)',
+                            border: '1px solid rgba(245, 158, 11, 0.35)',
+                            borderRadius: '8px',
+                            padding: '0.35rem 0.65rem',
+                            fontSize: '0.84rem'
+                          }}
+                        >
+                          <span style={{ fontWeight: 600, color: '#f8fafc' }}>{lock.name}</span>
+                          <span style={{ color: '#94a3b8', fontSize: '0.78rem' }}>({lock.department})</span>
+                          <button
+                            type="button"
+                            onClick={() => handleResetSoldierDeviceLock(lock)}
+                            className="btn btn-secondary"
+                            style={{ padding: '0.18rem 0.5rem', fontSize: '0.75rem', color: '#fbbf24', borderColor: 'rgba(245, 158, 11, 0.45)', display: 'inline-flex', alignItems: 'center', gap: '0.25rem' }}
+                            title="אפס נעילה מרחוק לחייל זה"
+                          >
+                            <Unlock size={12} /> אפס נעילה
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
 
               <p style={{ color: 'var(--text-secondary)', marginBottom: '0.75rem', textAlign: 'right', fontSize: '0.95rem' }}>
                 כאן מנוהל השבצ״ק השבועי בפועל. לחץ על שם של חייל כדי לעדכן בלת״ם (החלפה או הסרה), או לחץ על <strong>+ הוסף תורן</strong> להגדלת כמות התורנים ביום מסוים.

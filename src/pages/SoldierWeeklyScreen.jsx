@@ -1,26 +1,50 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { db } from '../firebase/firebase';
-import { doc, collection, onSnapshot, setDoc } from 'firebase/firestore';
+import { doc, collection, onSnapshot, setDoc, getDoc } from 'firebase/firestore';
 import { formatDayDate, getWeekRangeStr, getDefaultSunday } from '../utils/dateUtils';
 import { createEmptyScheduleFromKitchen } from '../utils/scheduleUtils';
-import { CalendarDays, CheckCircle2, AlertCircle, RefreshCw, UserPlus, RotateCcw, Edit3, Lock, ShieldCheck, LogOut, AlertTriangle } from 'lucide-react';
+import { CalendarDays, CheckCircle2, AlertCircle, RefreshCw, UserPlus, RotateCcw, Edit3, Lock, ShieldCheck, AlertTriangle, Smartphone } from 'lucide-react';
 
-const CACHE_KEY = 'toraniot_verified_soldier_v1';
+const DEVICE_ID_KEY = 'toraniot_device_id_v1';
+const CACHE_KEY = 'toraniot_verified_soldier_v2';
 
 const normalizeName = (str) => String(str || '').trim().replace(/\s+/g, ' ');
+const makeSoldierKey = (name, dept) => `${normalizeName(name)}_${normalizeName(dept)}`;
+const makeLockDocId = (soldierKey) => soldierKey.replace(/\//g, '_');
+
+const getOrCreateDeviceId = () => {
+  try {
+    let id = localStorage.getItem(DEVICE_ID_KEY);
+    if (!id) {
+      id = (typeof crypto !== 'undefined' && crypto.randomUUID)
+        ? crypto.randomUUID()
+        : `dev_${Date.now()}_${Math.random().toString(36).slice(2, 11)}`;
+      localStorage.setItem(DEVICE_ID_KEY, id);
+    }
+    return id;
+  } catch {
+    return `dev_fallback_${Date.now()}`;
+  }
+};
 
 const SoldierWeeklyScreen = () => {
+  const [deviceId] = useState(() => getOrCreateDeviceId());
   const [justiceData, setJusticeData] = useState(null);
   const [departmentsData, setDepartmentsData] = useState([]);
   const [historyStats, setHistoryStats] = useState(null);
   const [kitchenData, setKitchenData] = useState(null);
+  const [deviceLocks, setDeviceLocks] = useState({}); // { [soldierKey]: { id, soldierKey, name, department, deviceId, lockedAt } }
+
   const [loadingJustice, setLoadingJustice] = useState(true);
   const [loadingRoster, setLoadingRoster] = useState(true);
+  const [loadingLocks, setLoadingLocks] = useState(true);
 
   // Soldier identity gate state
   const [verifiedSoldier, setVerifiedSoldier] = useState(null);
-  const [nameInput, setNameInput] = useState('');
+  const [selectedDept, setSelectedDept] = useState('');
+  const [selectedSoldierKey, setSelectedSoldierKey] = useState('');
   const [authError, setAuthError] = useState('');
+  const [isClaimingLock, setIsClaimingLock] = useState(false);
 
   // Modal for slot self-assignment / self-removal
   const [activeSlotModal, setActiveSlotModal] = useState(null);
@@ -32,7 +56,7 @@ const SoldierWeeklyScreen = () => {
     setToast({ text, type });
     setTimeout(() => {
       setToast(prev => (prev && prev.text === text ? null : prev));
-    }, 4000);
+    }, 4500);
   };
 
   useEffect(() => {
@@ -46,7 +70,7 @@ const SoldierWeeklyScreen = () => {
       setLoadingJustice(false);
     });
 
-    // 2. האזנה לרשימת המחלקות והחיילים הפעילים
+    // 2. האזנה לרשימת המחלקות והחיילים הפעילים + טבלת הצדק
     let depsLoaded = false;
     let statsLoaded = false;
     const checkRosterLoaded = () => {
@@ -61,14 +85,13 @@ const SoldierWeeklyScreen = () => {
       checkRosterLoaded();
     });
 
-    // 3. האזנה לטבלת הצדק (history/stats) לאימות חיילים מן המניין
     const unsubHistory = onSnapshot(doc(db, 'history', 'stats'), (docSnap) => {
       setHistoryStats(docSnap.exists() ? docSnap.data() : {});
       statsLoaded = true;
       checkRosterLoaded();
     });
 
-    // 4. האזנה לדרישות המטבח העדכניות לאכיפת מכסת תורנים מקסימלית
+    // 3. האזנה לדרישות המטבח העדכניות לאכיפת מכסת תורנים מקסימלית
     const unsubKitchen = onSnapshot(doc(db, 'activeWeek', 'kitchen'), (docSnap) => {
       if (docSnap.exists()) {
         setKitchenData(docSnap.data());
@@ -77,67 +100,107 @@ const SoldierWeeklyScreen = () => {
       }
     });
 
+    // 4. האזנה בזמן אמת לנעילות הטלפונים (soldierDevices)
+    const unsubLocks = onSnapshot(collection(db, 'soldierDevices'), (snapshot) => {
+      const map = {};
+      snapshot.forEach(d => {
+        const data = d.data();
+        const key = data.soldierKey || d.id;
+        map[key] = { id: d.id, ...data };
+      });
+      setDeviceLocks(map);
+      setLoadingLocks(false);
+    });
+
     return () => {
       unsubJustice();
       unsubDepartments();
       unsubHistory();
       unsubKitchen();
+      unsubLocks();
     };
   }, []);
 
-  // הצלבת חיילים פעילים מול טבלת הצדק (history/stats) לוודא שהם חיילים מן המניין
-  const verifiedRoster = useMemo(() => {
-    const statsKeys = Object.keys(historyStats || {});
-    const statsMap = new Map();
-    statsKeys.forEach((rawKey) => {
+  // הצלבת חיילים פעילים מול טבלת הצדק לפי מפתח ייחודי (שם + מחלקה) כדי למנוע התנגשות שמות זהים כמו "בן (טנ״א)" ו"בן (תקשוב)"
+  const verifiedRosterList = useMemo(() => {
+    const statsKeySet = new Set();
+    Object.keys(historyStats || {}).forEach((rawKey) => {
       const parts = rawKey.split('_');
       const sName = normalizeName(parts[0]);
       const sDept = normalizeName(parts.slice(1).join('_'));
-      if (sName) {
-        statsMap.set(sName, { name: sName, department: sDept });
+      if (sName && sDept) {
+        statsKeySet.add(makeSoldierKey(sName, sDept));
       }
     });
 
-    const activeMap = new Map();
+    const list = [];
+    const seen = new Set();
+
     (departmentsData || []).forEach((dep) => {
       const depName = normalizeName(dep.departmentName);
+      if (!depName) return;
       (dep.soldiers || []).forEach((s) => {
         const sName = normalizeName(s.name);
         if (!sName) return;
-        // חייל מן המניין = מופיע גם במחלקות הפעילות וגם בטבלת הצדק (או במחלקה הפעילה אם טבלת הצדק ריקה)
-        if (statsMap.size === 0 || statsMap.has(sName)) {
-          activeMap.set(sName, { name: sName, department: depName });
+        const key = makeSoldierKey(sName, depName);
+        if (seen.has(key)) return;
+        // חייל מן המניין = מופיע במחלקה הפעילה ובטבלת הצדק (או במחלקה הפעילה אם טבלת הצדק ריקה)
+        if (statsKeySet.size === 0 || statsKeySet.has(key)) {
+          seen.add(key);
+          list.push({ key, name: sName, department: depName });
         }
       });
     });
 
-    // אם רשימת המחלקות טרם נטענה/ריקה, ניפול ל-history/stats בלבד
-    if (activeMap.size === 0 && statsMap.size > 0) {
-      return statsMap;
-    }
-    return activeMap;
+    list.sort((a, b) => a.department.localeCompare(b.department, 'he') || a.name.localeCompare(b.name, 'he'));
+    return list;
   }, [departmentsData, historyStats]);
 
-  // שחזור ואימות מחדש של זהות החייל מתוך ה-cache (localStorage)
+  const verifiedRosterMap = useMemo(() => {
+    const m = new Map();
+    verifiedRosterList.forEach(item => m.set(item.key, item));
+    return m;
+  }, [verifiedRosterList]);
+
+  const availableDepartments = useMemo(() => {
+    const set = new Set(verifiedRosterList.map(s => s.department));
+    return Array.from(set).sort((a, b) => a.localeCompare(b, 'he'));
+  }, [verifiedRosterList]);
+
+  const soldiersInSelectedDept = useMemo(() => {
+    if (!selectedDept) return [];
+    return verifiedRosterList.filter(s => s.department === selectedDept);
+  }, [verifiedRosterList, selectedDept]);
+
+  // סנכרון אוטומטי ונעילת טלפון בזמן אמת מול Firestore (soldierDevices)
+  // אם הטלפון הזה נעול ב-Firestore על משתמש מסוים - הוא נשאר נעול עליו.
+  // אם המנהל איפס את הנעילה מרחוק - הטלפון מתנתק אוטומטית וחוזר למסך הזיהוי.
   useEffect(() => {
-    if (loadingRoster) return;
-    try {
-      const raw = localStorage.getItem(CACHE_KEY);
-      if (!raw) return;
-      const parsed = JSON.parse(raw);
-      const cachedName = normalizeName(parsed?.name);
-      if (cachedName && verifiedRoster.has(cachedName)) {
-        const fresh = verifiedRoster.get(cachedName);
-        setVerifiedSoldier(fresh);
-        localStorage.setItem(CACHE_KEY, JSON.stringify(fresh));
-      } else {
-        localStorage.removeItem(CACHE_KEY);
-        setVerifiedSoldier(null);
+    if (loadingRoster || loadingLocks) return;
+
+    const myActiveLock = Object.values(deviceLocks).find(lock => lock.deviceId === deviceId);
+
+    if (myActiveLock) {
+      const rosterMatch = verifiedRosterMap.get(myActiveLock.soldierKey);
+      if (rosterMatch) {
+        setVerifiedSoldier(rosterMatch);
+        try {
+          localStorage.setItem(CACHE_KEY, JSON.stringify(rosterMatch));
+        } catch {
+          // ignore storage quota errors
+        }
+        return;
       }
-    } catch {
-      localStorage.removeItem(CACHE_KEY);
     }
-  }, [loadingRoster, verifiedRoster]);
+
+    // אין נעילה פעילה למכשיר זה ב-Firestore (או שהמנהל איפס מרחוק) -> מנקה cache ומחזיר למסך זיהוי
+    try {
+      localStorage.removeItem(CACHE_KEY);
+    } catch {
+      // ignore
+    }
+    setVerifiedSoldier(null);
+  }, [loadingRoster, loadingLocks, deviceLocks, deviceId, verifiedRosterMap]);
 
   // חישוב מכסת התורנים המקסימלית לכל יום ומשמרת לפי הגדרות המטבח
   const maxSlotsByDay = useMemo(() => {
@@ -159,32 +222,77 @@ const SoldierWeeklyScreen = () => {
     return currentLen;
   };
 
-  // אימות שם חייל בכניסה
-  const handleVerifyIdentity = (e) => {
+  // הזדהות ונעילת טלפון על משתמש יחיד
+  const handleClaimAndLockIdentity = async (e) => {
     e.preventDefault();
-    const entered = normalizeName(nameInput);
-    if (!entered) {
-      setAuthError('אנא הזן את שמך כדי להיכנס ללוח התורנויות.');
+    if (!selectedDept) {
+      setAuthError('אנא בחר את המחלקה שלך.');
+      return;
+    }
+    if (!selectedSoldierKey) {
+      setAuthError('אנא בחר את שמך מהרשימה.');
       return;
     }
 
-    const match = verifiedRoster.get(entered);
+    const match = verifiedRosterMap.get(selectedSoldierKey);
     if (!match) {
-      setAuthError('השם שהוזן לא נמצא בטבלת הצדק כחייל מן המניין. ודא שהקלדת את שמך בדיוק כפי שהוא מופיע בטבלה.');
+      setAuthError('החייל שנבחר אינו מופיע בטבלת הצדק כחייל מן המניין.');
       return;
     }
 
+    setIsClaimingLock(true);
     setAuthError('');
-    setVerifiedSoldier(match);
-    localStorage.setItem(CACHE_KEY, JSON.stringify(match));
+
+    try {
+      // בדיקה האם המכשיר הזה כבר נעול על משתמש אחר
+      const existingMyLock = Object.values(deviceLocks).find(lock => lock.deviceId === deviceId);
+      if (existingMyLock && existingMyLock.soldierKey !== match.key) {
+        setAuthError(`מכשיר זה כבר נעול על המשתמש "${existingMyLock.name} (${existingMyLock.department})". רק המנהל יכול לאפס את הנעילה מרחוק.`);
+        return;
+      }
+
+      // בדיקה ישירה ב-Firestore האם המשתמש כבר נעול על טלפון אחר
+      const lockDocId = makeLockDocId(match.key);
+      const lockRef = doc(db, 'soldierDevices', lockDocId);
+      const lockSnap = await getDoc(lockRef);
+
+      if (lockSnap.exists()) {
+        const lockData = lockSnap.data();
+        if (lockData.deviceId && lockData.deviceId !== deviceId) {
+          setAuthError(`המשתמש "${match.name} (${match.department})" כבר נעול על טלפון אחר. אם החלפת טלפון, בקש ממנהל התורנויות לאפס את הנעילה מרחוק.`);
+          return;
+        }
+      }
+
+      // נעילת המשתמש על הטלפון הזה ב-Firestore + cache
+      await setDoc(lockRef, {
+        soldierKey: match.key,
+        name: match.name,
+        department: match.department,
+        deviceId,
+        lockedAt: new Date().toISOString()
+      });
+
+      try {
+        localStorage.setItem(CACHE_KEY, JSON.stringify(match));
+      } catch {
+        // ignore
+      }
+      setVerifiedSoldier(match);
+    } catch (err) {
+      console.error('Error locking soldier device:', err);
+      setAuthError('אירעה שגיאה באימות המשתמש. נסה שוב.');
+    } finally {
+      setIsClaimingLock(false);
+    }
   };
 
-  const handleLogout = () => {
-    localStorage.removeItem(CACHE_KEY);
-    setVerifiedSoldier(null);
-    setNameInput('');
-    setAuthError('');
-    setActiveSlotModal(null);
+  const isSlotOwnedByMe = (slot) => {
+    if (!slot || !verifiedSoldier) return false;
+    return (
+      normalizeName(slot.name) === verifiedSoldier.name &&
+      normalizeName(slot.department) === verifiedSoldier.department
+    );
   };
 
   // בדיקה האם לחיצה על משבצת מותרת לחייל המחובר
@@ -207,9 +315,7 @@ const SoldierWeeklyScreen = () => {
         return;
       }
 
-      const alreadyInShift = targetShift.some(
-        s => s && !s.isSlotEmpty && normalizeName(s.name) === verifiedSoldier.name
-      );
+      const alreadyInShift = targetShift.some(s => s && !s.isSlotEmpty && isSlotOwnedByMe(s));
       if (alreadyInShift) {
         showToast('כבר שובצת במשמרת זו! לא ניתן לשבץ את עצמך פעמיים באותה משמרת.', 'warning');
         return;
@@ -227,10 +333,9 @@ const SoldierWeeklyScreen = () => {
       return;
     }
 
-    // משבצת תפוסה: מותר לערוך רק אם זה השם של החייל המחובר!
-    const slotOwner = normalizeName(soldier.name);
-    if (slotOwner !== verifiedSoldier.name) {
-      showToast(`אסור לערוך או לשנות משמרת של חייל אחר (${soldier.name})! ניתן לערוך רק משבצות פנויות או את המשמרות שלך.`, 'error');
+    // משבצת תפוסה: מותר לערוך רק אם זה השם+מחלקה של החייל המחובר!
+    if (!isSlotOwnedByMe(soldier)) {
+      showToast(`אסור לערוך או לשנות משמרת של חייל אחר (${soldier.name} - ${soldier.department})! ניתן לערוך רק משבצות פנויות או את המשמרות שלך.`, 'error');
       return;
     }
 
@@ -276,9 +381,7 @@ const SoldierWeeklyScreen = () => {
     }
 
     // אכיפה קשיחה: לא לשבץ את אותו חייל פעמיים באותה משמרת
-    const alreadyInShift = targetShift.some(
-      s => s && !s.isSlotEmpty && normalizeName(s.name) === verifiedSoldier.name
-    );
+    const alreadyInShift = targetShift.some(s => s && !s.isSlotEmpty && isSlotOwnedByMe(s));
     if (alreadyInShift) {
       showToast('כבר שובצת במשמרת זו!', 'warning');
       setActiveSlotModal(null);
@@ -287,7 +390,9 @@ const SoldierWeeklyScreen = () => {
 
     const existingOrigName = normalizeName(currentSlot?.originalName || '');
     const existingOrigDept = normalizeName(currentSlot?.originalDepartment || '');
-    const differsFromOriginal = verifiedSoldier.name !== existingOrigName;
+    const differsFromOriginal =
+      verifiedSoldier.name !== existingOrigName ||
+      (existingOrigDept && verifiedSoldier.department !== existingOrigDept);
 
     targetShift[slotIdx] = {
       name: verifiedSoldier.name,
@@ -297,7 +402,7 @@ const SoldierWeeklyScreen = () => {
       originalDepartment: existingOrigDept,
       isEdited: differsFromOriginal,
       editedBySoldier: differsFromOriginal,
-      editedByName: differsFromOriginal ? verifiedSoldier.name : '',
+      editedByName: differsFromOriginal ? `${verifiedSoldier.name} (${verifiedSoldier.department})` : '',
       isSlotEmpty: false
     };
 
@@ -310,9 +415,9 @@ const SoldierWeeklyScreen = () => {
 
     setActiveSlotModal(null);
     if (differsFromOriginal) {
-      showToast(`שובצת למשמרת (מסומן בכתום כיוון ששונה מהשבצ״ק המקורי).`, 'warning');
+      showToast('שובצת למשמרת (מסומן בכתום כיוון ששונה מהשבצ״ק המקורי).', 'warning');
     } else {
-      showToast(`שובצת בהצלחה למשמרת!`, 'success');
+      showToast('שובצת בהצלחה למשמרת!', 'success');
     }
   };
 
@@ -331,7 +436,7 @@ const SoldierWeeklyScreen = () => {
     const currentSlot = targetShift[slotIdx];
 
     // אכיפה קשיחה: מותר להסיר רק משבצת ששייכת לחייל המחובר
-    if (!currentSlot || normalizeName(currentSlot.name) !== verifiedSoldier.name) {
+    if (!isSlotOwnedByMe(currentSlot)) {
       showToast('אסור למחוק או לרוקן משמרת של חייל אחר!', 'error');
       setActiveSlotModal(null);
       return;
@@ -349,7 +454,7 @@ const SoldierWeeklyScreen = () => {
       originalDepartment: existingOrigDept,
       isEdited: wasOriginallyAssigned,
       editedBySoldier: wasOriginallyAssigned,
-      editedByName: wasOriginallyAssigned ? verifiedSoldier.name : ''
+      editedByName: wasOriginallyAssigned ? `${verifiedSoldier.name} (${verifiedSoldier.department})` : ''
     };
 
     newSchedule[dayIdx][shiftTime] = targetShift;
@@ -368,7 +473,7 @@ const SoldierWeeklyScreen = () => {
     );
   };
 
-  if (loadingJustice || loadingRoster) {
+  if (loadingJustice || loadingRoster || loadingLocks) {
     return (
       <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', minHeight: '80vh', color: 'var(--text-secondary)' }}>
         <RefreshCw size={36} className="animate-spin" style={{ marginBottom: '1rem', color: 'var(--primary-color)' }} />
@@ -377,7 +482,7 @@ const SoldierWeeklyScreen = () => {
     );
   }
 
-  // מסך הזדהות לפני כניסה ללוח
+  // מסך הזדהות ונעילת טלפון (חד-פעמי עד איפוס מרחוק ע״י המנהל)
   if (!verifiedSoldier) {
     return (
       <div className="animate-fade-in" style={{ maxWidth: '480px', margin: '3rem auto', padding: '1rem', direction: 'rtl' }}>
@@ -385,28 +490,68 @@ const SoldierWeeklyScreen = () => {
           <div style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', width: '58px', height: '58px', borderRadius: '50%', backgroundColor: 'rgba(99, 102, 241, 0.18)', border: '1px solid rgba(99, 102, 241, 0.45)', marginBottom: '1rem' }}>
             <ShieldCheck size={30} color="var(--primary-color)" />
           </div>
-          <h2 style={{ margin: '0 0 0.5rem 0', fontSize: '1.5rem' }}>זיהוי חייל לפני כניסה ללוח</h2>
-          <p style={{ color: 'var(--text-secondary)', fontSize: '0.92rem', margin: '0 0 1.5rem 0', lineHeight: 1.5 }}>
-            לפני צפייה ועדכון בלוח המטבחים, הזן את שמך המדויק כפי שהוא מופיע בטבלת הצדק. המערכת תאמת שאתה חייל מן המניין ותזכור את שמך במכשיר זה.
+          <h2 style={{ margin: '0 0 0.5rem 0', fontSize: '1.5rem' }}>זיהוי חייל ונעילת מכשיר</h2>
+          <p style={{ color: 'var(--text-secondary)', fontSize: '0.9rem', margin: '0 0 1.35rem 0', lineHeight: 1.5 }}>
+            בחר את המחלקה ואת שמך מתוך רשימת החיילים בטבלת הצדק.
+            <br />
+            <strong style={{ color: '#fbbf24' }}>שים לב:</strong> לאחר האישור, המשתמש שלך יינעל על הטלפון הזה בלבד ורק מנהל התורנויות יוכל לאפס את הנעילה מרחוק.
           </p>
 
-          <form onSubmit={handleVerifyIdentity} style={{ display: 'flex', flexDirection: 'column', gap: '0.9rem', textAlign: 'right' }}>
+          <form onSubmit={handleClaimAndLockIdentity} style={{ display: 'flex', flexDirection: 'column', gap: '0.95rem', textAlign: 'right' }}>
             <div>
-              <label style={{ display: 'block', fontSize: '0.88rem', color: 'var(--text-secondary)', marginBottom: '0.4rem', fontWeight: 600 }}>
-                שם החייל (כפי שמופיע בטבלת הצדק):
+              <label style={{ display: 'block', fontSize: '0.88rem', color: 'var(--text-secondary)', marginBottom: '0.35rem', fontWeight: 600 }}>
+                1. בחר מחלקה:
               </label>
-              <input
-                type="text"
-                value={nameInput}
+              <select
+                value={selectedDept}
                 onChange={(e) => {
-                  setNameInput(e.target.value);
+                  setSelectedDept(e.target.value);
+                  setSelectedSoldierKey('');
                   if (authError) setAuthError('');
                 }}
-                placeholder="הקלד את שמך..."
-                autoFocus
                 className="input-field"
-                style={{ width: '100%', padding: '0.7rem 0.9rem', backgroundColor: '#0f172a', color: 'white', borderRadius: '8px', fontSize: '1rem' }}
-              />
+                style={{ width: '100%', padding: '0.7rem 0.85rem', backgroundColor: '#0f172a', color: 'white', borderRadius: '8px', fontSize: '0.98rem' }}
+              >
+                <option value="">-- בחר מחלקה --</option>
+                {availableDepartments.map(dep => (
+                  <option key={dep} value={dep}>{dep}</option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <label style={{ display: 'block', fontSize: '0.88rem', color: 'var(--text-secondary)', marginBottom: '0.35rem', fontWeight: 600 }}>
+                2. בחר את שמך (חייל מן המניין בטבלת הצדק):
+              </label>
+              <select
+                value={selectedSoldierKey}
+                disabled={!selectedDept}
+                onChange={(e) => {
+                  setSelectedSoldierKey(e.target.value);
+                  if (authError) setAuthError('');
+                }}
+                className="input-field"
+                style={{
+                  width: '100%',
+                  padding: '0.7rem 0.85rem',
+                  backgroundColor: '#0f172a',
+                  color: 'white',
+                  borderRadius: '8px',
+                  fontSize: '0.98rem',
+                  opacity: selectedDept ? 1 : 0.55
+                }}
+              >
+                <option value="">{selectedDept ? '-- בחר את שמך --' : '-- בחר קודם מחלקה --'}</option>
+                {soldiersInSelectedDept.map(s => {
+                  const lock = deviceLocks[s.key];
+                  const lockedByOther = Boolean(lock && lock.deviceId !== deviceId);
+                  return (
+                    <option key={s.key} value={s.key} disabled={lockedByOther}>
+                      {s.name} ({s.department}){lockedByOther ? ' 🔒 נעול על טלפון אחר' : ''}
+                    </option>
+                  );
+                })}
+              </select>
             </div>
 
             {authError && (
@@ -418,10 +563,11 @@ const SoldierWeeklyScreen = () => {
 
             <button
               type="submit"
+              disabled={isClaimingLock}
               className="btn"
               style={{ width: '100%', padding: '0.75rem', fontSize: '1rem', fontWeight: 'bold', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: '0.5rem' }}
             >
-              <ShieldCheck size={18} /> אמת שם והיכנס ללוח
+              <Lock size={17} /> {isClaimingLock ? 'מאמת ונועל מכשיר...' : 'אמת שם ונעל על טלפון זה'}
             </button>
           </form>
         </div>
@@ -436,7 +582,6 @@ const SoldierWeeklyScreen = () => {
   const renderShiftColumn = (day, dayIdx, shiftTime, dayDateStr) => {
     const rawSlots = day[shiftTime] || [];
     const maxAllowed = getMaxAllowedSlots(dayIdx, shiftTime);
-    // לא מאפשרים למלא מעבר למכסה שהוגדרה
     const visibleSlots = rawSlots.slice(0, Math.max(maxAllowed, rawSlots.filter(s => s && s.name && !s.isSlotEmpty).length));
 
     if (visibleSlots.length === 0) {
@@ -497,12 +642,13 @@ const SoldierWeeklyScreen = () => {
             );
           }
 
-          const isMine = normalizeName(s.name) === verifiedSoldier.name;
+          const isMine = isSlotOwnedByMe(s);
           const isSoldierDeviation = Boolean(
-            s.editedBySoldier && normalizeName(s.name) !== normalizeName(s.originalName || '')
+            s.editedBySoldier &&
+            (normalizeName(s.name) !== normalizeName(s.originalName || '') ||
+              (s.originalDepartment && normalizeName(s.department) !== normalizeName(s.originalDepartment)))
           );
 
-          // כתום = שינוי עצמי של חייל ששונה מהשבצ״ק המקורי; ירוק = שבצ״ק מקורי / מאושר ע״י מנהל
           const bgColor = isSoldierDeviation ? 'rgba(249, 115, 22, 0.22)' : 'rgba(16, 185, 129, 0.18)';
           const borderColor = isSoldierDeviation ? 'rgba(249, 115, 22, 0.55)' : 'rgba(16, 185, 129, 0.4)';
           const accentColor = isSoldierDeviation ? '#f97316' : '#10B981';
@@ -531,7 +677,7 @@ const SoldierWeeklyScreen = () => {
               title={
                 isMine
                   ? 'המשמרת שלך — לחץ כדי להסיר את עצמך במידת הצורך'
-                  : `משמרת של ${s.name} — נעול לעריכה`
+                  : `משמרת של ${s.name} (${s.department}) — נעול לעריכה`
               }
             >
               <span style={{ fontWeight: 600, color: nameColor }}>{s.name}</span>
@@ -555,7 +701,7 @@ const SoldierWeeklyScreen = () => {
 
   return (
     <div className="animate-fade-in" style={{ maxWidth: '1100px', margin: '0 auto', padding: '1.5rem 1rem', direction: 'rtl' }}>
-      {/* כותרת ראשית + פס זיהוי חייל */}
+      {/* כותרת ראשית + פס זיהוי נעול */}
       <div className="glass-panel" style={{ textAlign: 'center', marginBottom: '1.5rem', padding: '1.5rem', borderColor: 'rgba(99, 102, 241, 0.4)' }}>
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '0.65rem', marginBottom: '0.5rem', flexWrap: 'wrap' }}>
           <CalendarDays size={28} color="var(--primary-color)" />
@@ -574,30 +720,15 @@ const SoldierWeeklyScreen = () => {
           </span>
         </div>
 
-        {/* תג החייל המחובר + החלפת משתמש */}
-        <div style={{ display: 'inline-flex', alignItems: 'center', gap: '0.65rem', backgroundColor: 'rgba(16, 185, 129, 0.12)', border: '1px solid rgba(16, 185, 129, 0.35)', padding: '0.35rem 0.85rem', borderRadius: '20px', marginBottom: '0.75rem', flexWrap: 'wrap' }}>
-          <ShieldCheck size={16} color="#34d399" />
+        {/* תג החייל הנעול על המכשיר (ללא אפשרות החלפת משתמש) */}
+        <div style={{ display: 'inline-flex', alignItems: 'center', gap: '0.55rem', backgroundColor: 'rgba(16, 185, 129, 0.12)', border: '1px solid rgba(16, 185, 129, 0.35)', padding: '0.35rem 0.9rem', borderRadius: '20px', marginBottom: '0.75rem', flexWrap: 'wrap' }}>
+          <Smartphone size={15} color="#34d399" />
           <span style={{ fontSize: '0.9rem', color: '#a7f3d0' }}>
-            מחובר בתור: <strong style={{ color: '#34d399' }}>{verifiedSoldier.name}</strong> ({verifiedSoldier.department})
+            מכשיר נעול למשתמש: <strong style={{ color: '#34d399' }}>{verifiedSoldier.name}</strong> ({verifiedSoldier.department})
           </span>
-          <button
-            type="button"
-            onClick={handleLogout}
-            style={{
-              background: 'rgba(255,255,255,0.08)',
-              border: '1px solid rgba(255,255,255,0.2)',
-              color: '#e2e8f0',
-              borderRadius: '12px',
-              padding: '0.15rem 0.55rem',
-              fontSize: '0.75rem',
-              cursor: 'pointer',
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: '0.25rem'
-            }}
-          >
-            <LogOut size={12} /> החלף משתמש
-          </button>
+          <span style={{ fontSize: '0.72rem', color: '#94a3b8', display: 'inline-flex', alignItems: 'center', gap: '0.2rem' }}>
+            <Lock size={11} /> איפוס ע״י מנהל בלבד
+          </span>
         </div>
 
         <p style={{ color: 'var(--text-secondary)', fontSize: '0.92rem', margin: 0, maxWidth: '750px', marginInline: 'auto', lineHeight: '1.5' }}>
@@ -777,8 +908,9 @@ const SoldierWeeklyScreen = () => {
             {activeSlotModal.mode === 'assign_self' ? (
               <div style={{ display: 'flex', flexDirection: 'column', gap: '0.9rem' }}>
                 <p style={{ margin: 0, fontSize: '0.88rem', color: 'var(--text-secondary)', lineHeight: 1.5 }}>
-                  האם לשבץ את עצמך (<strong>{verifiedSoldier.name}</strong>) למשבצת זו?
-                  {normalizeName(activeSlotModal.soldier?.originalName || '') !== verifiedSoldier.name && (
+                  האם לשבץ את עצמך (<strong>{verifiedSoldier.name} - {verifiedSoldier.department}</strong>) למשבצת זו?
+                  {(normalizeName(activeSlotModal.soldier?.originalName || '') !== verifiedSoldier.name ||
+                    (activeSlotModal.soldier?.originalDepartment && normalizeName(activeSlotModal.soldier.originalDepartment) !== verifiedSoldier.department)) && (
                     <span style={{ display: 'block', marginTop: '0.35rem', color: '#fdba74', fontSize: '0.82rem' }}>
                       ⚠️ שיבוץ זה שונה מהשבצ״ק המקורי ולכן יסומן בכתום לבקרת המנהל.
                     </span>
@@ -815,7 +947,7 @@ const SoldierWeeklyScreen = () => {
                     className="btn btn-secondary"
                     style={{ padding: '0.5rem 1rem', fontSize: '0.88rem', color: '#fb923c', borderColor: 'rgba(249, 115, 22, 0.5)', display: 'inline-flex', alignItems: 'center', gap: '0.35rem' }}
                   >
-                    <RotateCcw size={14} /> הסר את עצמי מהמשבצת
+                    <RotateCcw size={14} /> הסר את עצמי מהמשמרת
                   </button>
                   <button
                     type="button"
